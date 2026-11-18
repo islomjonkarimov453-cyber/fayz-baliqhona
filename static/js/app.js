@@ -199,10 +199,72 @@ async function closeT(){
 function receipt(s){
   const lines=ITEMS.filter(([k])=>s.items[k]).map(([k,n,u])=>`<div class="l"><span>${n} ${kg(s.items[k])} ${u}</span><span>${f(s.items[k]*s.prices[k])}</span></div>`).join('');
   const address=s.address||S.tables[s.table]?.address||'';
-  document.getElementById('modal').innerHTML=`<div class="modal"><div><div class="rc"><div style="text-align:center"><b>FAYZ BALIQXONASI</b><br>Chek №${s.id}</div><hr>
-  <div>${lblx(s.table,s.linked_table||(S.tables[s.table]||{}).linked_table)}${address?`<br>📍 ${esc(address)}`:''}<br>${new Date(s.time).toLocaleString('uz')}</div><hr>${lines}<hr>
-  <div class="l"><span>Taomlar</span><span>${f(s.sub??s.total)}</span></div>${s.pct>0?`<div class="l"><span>Xizmat (${s.pct}%)</span><span>${f(s.fee||0)}</span></div>`:''}${s.delivery?`<div class="l"><span>Dastavka</span><span>${f(DELIV_FEE)}</span></div>`:''}<div class="l"><b>JAMI:</b><b>${f(s.total)} soʻm</b></div><hr><div style="text-align:center">Rahmat! Yana kutamiz 🐟</div></div>
-  <div class="acts" style="margin-top:10px"><button class="btn" onclick="window.print();document.getElementById('modal').innerHTML=''">🖨 Chekni chiqar</button><button class="btn ghost" onclick="document.getElementById('modal').innerHTML=''">Yopish</button></div></div></div>`;
+  const dateStr=new Date(s.time).toLocaleString('uz');
+  document.getElementById('modal').innerHTML=`<div class="modal"><div><div class="rc" id="receipt-print">
+    <div class="r-header">
+      <div class="r-title">FAYZ BALIQXONASI</div>
+      <div class="r-subtitle">🐟 Baliq restorani</div>
+    </div>
+    <div class="r-divider">══════════════════════</div>
+    <div class="r-info">
+      <div class="r-row"><span>Chek №:</span><span>${s.id}</span></div>
+      <div class="r-row"><span>Sana:</span><span>${dateStr}</span></div>
+      <div class="r-row"><span>Hona:</span><span>${lblx(s.table,s.linked_table||(S.tables[s.table]||{}).linked_table)}</span></div>
+      ${address?`<div class="r-row"><span>Manzil:</span><span>${esc(address)}</span></div>`:''}
+    </div>
+    <div class="r-divider">──────────────────────</div>
+    <div class="r-items">${lines}</div>
+    <div class="r-divider">──────────────────────</div>
+    <div class="r-totals">
+      <div class="r-row"><span>Taomlar:</span><span>${f(s.sub??s.total)}</span></div>
+      ${s.pct>0?`<div class="r-row"><span>Xizmat (${s.pct}%):</span><span>${f(s.fee||0)}</span></div>`:''}
+      ${s.delivery?`<div class="r-row"><span>Dastavka:</span><span>${f(DELIV_FEE)}</span></div>`:''}
+      <div class="r-divider">══════════════════════</div>
+      <div class="r-total"><span>JAMI:</span><span>${f(s.total)} so'm</span></div>
+    </div>
+    <div class="r-divider">══════════════════════</div>
+    <div class="r-footer">
+      <div class="r-thanks">Rahmat! Yana kutamiz 🐟</div>
+      <div class="r-contact">Tel: +998 XX XXX XX XX</div>
+    </div>
+  </div>
+  <div class="acts" style="margin-top:10px"><button class="btn" onclick="printReceipt()">🖨 Chekni chiqar</button><button class="btn ghost" onclick="document.getElementById('modal').innerHTML=''">Yopish</button></div></div></div>`;
+}
+function printReceipt(){
+  const receipt=document.getElementById('receipt-print');
+  if(!receipt)return;
+  const printContent=receipt.outerHTML;
+  const printWindow=window.open('','_blank');
+  printWindow.document.write(`
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <title>Chek №${S.sales[S.sales.length-1]?.id||''}</title>
+      <style>
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{font-family:'Courier New',monospace;font-size:12px;line-height:1.4;color:#000;background:#fff;padding:10px;max-width:80mm;margin:0 auto}
+        .r-header{text-align:center;margin-bottom:8px}
+        .r-title{font-size:16px;font-weight:bold;margin-bottom:2px}
+        .r-subtitle{font-size:11px;color:#333;margin-bottom:4px}
+        .r-divider{text-align:center;margin:6px 0;font-size:10px;letter-spacing:1px}
+        .r-info{margin-bottom:6px}
+        .r-row{display:flex;justify-content:space-between;padding:2px 0}
+        .r-items{margin:8px 0}
+        .r-totals{margin-top:8px}
+        .r-total{display:flex;justify-content:space-between;font-size:14px;font-weight:bold;padding:4px 0;margin-top:4px}
+        .r-footer{text-align:center;margin-top:10px}
+        .r-thanks{font-size:12px;font-weight:bold;margin-bottom:4px}
+        .r-contact{font-size:10px;color:#666}
+        @media print{body{padding:0;margin:0}}
+      </style>
+    </head>
+    <body>${printContent}</body>
+    </html>
+  `);
+  printWindow.document.close();
+  printWindow.focus();
+  setTimeout(()=>{printWindow.print();printWindow.close();document.getElementById('modal').innerHTML=''},250);
 }
 
 /* ---------- OSHPAZ ---------- */

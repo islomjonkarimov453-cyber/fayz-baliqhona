@@ -66,6 +66,20 @@ h2{font-size:19px;margin:20px 0 10px;font-family:'Playfair Display',serif;color:
 .rc{background:#fffdf6;color:#2e2a1c;width:100%;max-width:340px;padding:20px;border-radius:6px;font:14px/1.6 'Courier New',monospace;border:1px dashed #b8a06a}
 .rc hr{border:0;border-top:1px dashed #b8a06a;margin:8px 0}
 .rc .l{display:flex;justify-content:space-between}
+.r-header{text-align:center;margin-bottom:8px}
+.r-title{font-size:18px;font-weight:bold;margin-bottom:4px;font-family:'Playfair Display',serif;color:var(--pri)}
+.r-subtitle{font-size:12px;color:var(--mut);margin-bottom:6px}
+.r-divider{text-align:center;margin:8px 0;font-size:10px;letter-spacing:1px;color:var(--gold)}
+.r-info{margin-bottom:8px}
+.r-row{display:flex;justify-content:space-between;padding:3px 0}
+.r-row span:first-child{color:var(--mut)}
+.r-row span:last-child{font-weight:600}
+.r-items{margin:10px 0}
+.r-totals{margin-top:10px}
+.r-total{display:flex;justify-content:space-between;font-size:16px;font-weight:bold;padding:6px 0;margin-top:6px;color:var(--pri)}
+.r-footer{text-align:center;margin-top:12px}
+.r-thanks{font-size:13px;font-weight:bold;margin-bottom:6px;color:var(--ok)}
+.r-contact{font-size:11px;color:var(--mut)}
 h1{display:flex;align-items:center;gap:10px;margin:0 0 10px;font-size:20px;font-family:'Playfair Display',serif}
 .logo{width:48px;height:48px;object-fit:contain;border-radius:50%;box-shadow:0 3px 10px rgba(184,145,42,.35);border:1px solid var(--gold-soft)}
 .st{margin-left:auto;font-size:12px;font-weight:600}
