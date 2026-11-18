@@ -203,7 +203,7 @@ function receipt(s){
   document.getElementById('modal').innerHTML=`<div class="modal"><div><div class="rc" id="receipt-print">
     <div class="r-header">
       <div class="r-title">FAYZ BALIQXONASI</div>
-      <div class="r-subtitle">🐟 Baliq restorani</div>
+      <div class="r-subtitle">🐟 Baliqxonasi</div>
     </div>
     <div class="r-divider">══════════════════════</div>
     <div class="r-info">
@@ -225,10 +225,10 @@ function receipt(s){
     <div class="r-divider">══════════════════════</div>
     <div class="r-footer">
       <div class="r-thanks">Rahmat! Yana kutamiz 🐟</div>
-      <div class="r-contact">Tel: +998 XX XXX XX XX</div>
+      <div class="r-contact">Tel: +998 50 125 14 64</div>
     </div>
   </div>
-  <div class="acts" style="margin-top:10px"><button class="btn" onclick="printReceipt()">🖨 Chekni chiqar</button><button class="btn ghost" onclick="document.getElementById('modal').innerHTML=''">Yopish</button></div></div></div>`;
+  <div class="acts" style="margin-top:10px"><button class="btn" onclick="printReceipt()">🖨 Chekni chop etish</button><button class="btn ghost" onclick="document.getElementById('modal').innerHTML=''">Yopish</button></div></div></div>`;
 }
 function printReceipt(){
   const receipt=document.getElementById('receipt-print');
@@ -377,13 +377,28 @@ function admin(){
   const costOf=k=>qty(k)*((S.costs||{})[k]||0);
   const profit=ITEMS.reduce((a,[k])=>a+amt(k)-costOf(k),0),costSum=ITEMS.reduce((a,[k])=>a+costOf(k),0);
   const OTH=['non','sous','fanta','cola','tabaka'];
-  const tabs=[['home','📊 Umumiy'],['profit','💰 Foyda'],['costs','💸 Xarid narxlari'],['fish','🐟 Baliq hisoboti'],['weights','⚖️ Ogʻirliklar'],['other','🥤 Non va ichimlik'],['sales','🧾 Sotuvlar tarixi'],['set','⚙️ Sozlama']];
+  const tabs=[['home','📊 Umumiy'],['inventory','📦 Inventar hisobot'],['profit','💰 Foyda'],['costs','💸 Xarid narxlari'],['fish','🐟 Baliq hisoboti'],['weights','⚖️ Ogʻirliklar'],['other','🥤 Non va ichimlik'],['sales','🧾 Sotuvlar tarixi'],['set','⚙️ Sozlama']];
   const pers=[['today','Bugun'],['week','Oxirgi 7 kun'],['all','Hammasi']];
   const kpi=(v,l,c)=>`<div class="card stat kpi" style="border-top-color:${c}"><b>${v}</b><span>${l}</span></div>`;
   const inp=k=>`<div><label>${nm(k)} (soʻm)</label><input type="number" min="0" value="${S.prices[k]}" onchange="setP('${k}',this.value)"></div>`;
   const inpC=k=>`<div><label>${nm(k)} — xarid narxi (soʻm)</label><input type="number" min="0" value="${(S.costs||{})[k]||0}" onchange="setCost('${k}',this.value)"></div>`;
   let b='';
-  if(atab==='home'){
+  if(atab==='inventory'){
+    const allQty=k=>S.sales.reduce((a,x)=>a+(x.items[k]||0),0);
+    const fishStock=(S.fishList||[]).reduce((a,e)=>a+(e.kg||0),0);
+    const fishByType={};
+    (S.fishList||[]).forEach(e=>{fishByType[e.key]=(fishByType[e.key]||0)+(e.kg||0)});
+    const tabakaStock=(S.stock||{}).tabaka||0;
+    const tabakaSold=allQty('tabaka');
+    b=`<div class="card" style="margin-bottom:15px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div><b>📦 Inventar hisoboti</b><br><small style="color:var(--mut)">Barcha mahsulotlar holati</small></div>
+      <button class="btn" onclick="printInventory()">🖨 Chop etish</button>
+    </div>
+    <h2 style="margin-top:0">🐟 Baliq inventari</h2>
+    <div class="card scroll"><table class="tt"><thead><tr><th>Baliq turi</th><th class="num">Sotilgan (kg)</th><th class="num">Qolgan (kg)</th><th class="num">Jami (kg)</th></tr></thead><tbody>${FISH.map(k=>{const sold=allQty(k);const remaining=fishByType[k]||0;const total=sold+remaining;return `<tr><td><b>${nm(k)}</b></td><td class="num">${kg(sold)}</td><td class="num" style="color:${remaining>0?'var(--ok)':'var(--bad)'}">${kg(remaining)}</td><td class="num">${kg(total)}</td></tr>`}).join('')}</tbody><tfoot><tr><td><b>Jami</b></td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0))}</td><td class="num">${kg(fishStock)}</td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0)+fishStock)}</td></tr></tfoot></table></div>
+    <h2>🥤 Boshqa mahsulotlar</h2>
+    <div class="card scroll"><table class="tt"><thead><tr><th>Mahsulot</th><th class="num">Sotilgan (dona)</th><th class="num">Qolgan (dona)</th><th class="num">Jami (dona)</th></tr></thead><tbody>${OTH.map(k=>{const sold=allQty(k);const remaining=k==='tabaka'?tabakaStock:'—';const total=k==='tabaka'?sold+tabakaStock:sold;return `<tr><td><b>${nm(k)}</b></td><td class="num">${sold}</td><td class="num" style="color:${k==='tabaka'?(tabakaStock>0?'var(--ok)':'var(--bad)'):'var(--mut)'}">${remaining}</td><td class="num">${total}</td></tr>`}).join('')}</tbody></table></div>`;
+  }else if(atab==='home'){
     const busy=Object.entries(S.tables).filter(([n,t])=>money(t.items)>0);
     b=`<div class="grid">${kpi(f(rev)+SM,'Umumiy tushum (xizmat bilan)','var(--pri)')}${kpi(f(rev-fees)+SM,'Taomlar summasi','var(--ok)')}${kpi(f(fees)+SM,'Xizmat haqi','var(--warn)')}${kpi(sl.length,'Chiqarilgan cheklar','var(--mut)')}${kpi(f(profit)+SM,'Sof foyda','var(--ok)')}${kpi(kg(fishKg)+' kg','Sotilgan baliq','var(--pri)')}${kpi(busy.filter(([n])=>!isS(n)).length+' / '+ROOMS,'Hozir band honalar','var(--bad)')}</div>
     <h2>Hozir band honalar</h2><div class="card">${busy.map(([n,t])=>`<div class="row"><div class="n"><b>${lbl(n)}</b>${t.address?`<br><small style="color:var(--mut)">📍 ${esc(t.address)}</small>`:''}</div><div class="sum">${f(grand(t.items,n))}${SM}</div></div>`).join('')||'<span style="color:var(--mut)">Hamma hona boʻsh</span>'}</div>
@@ -440,6 +455,66 @@ function clearSales(){
 function closeDay(){
   if(!confirm('Bugungi kunlik yopilsinmi?'))return;
   return runMutation(async()=>{await api('/settings/close-day/',{method:'POST'});sdate=todayKey()});
+}
+function printInventory(){
+  const allQty=k=>S.sales.reduce((a,x)=>a+(x.items[k]||0),0);
+  const fishStock=(S.fishList||[]).reduce((a,e)=>a+(e.kg||0),0);
+  const fishByType={};
+  (S.fishList||[]).forEach(e=>{fishByType[e.key]=(fishByType[e.key]||0)+(e.kg||0)});
+  const tabakaStock=(S.stock||{}).tabaka||0;
+  const dateStr=new Date().toLocaleString('uz');
+  const fishRows=FISH.map(k=>`<tr><td><b>${nm(k)}</b></td><td class="num">${kg(allQty(k))}</td><td class="num">${kg(fishByType[k]||0)}</td><td class="num">${kg(allQty(k)+(fishByType[k]||0))}</td></tr>`).join('');
+  const otherRows=OTH.map(k=>{const sold=allQty(k);const remaining=k==='tabaka'?tabakaStock:'—';const total=k==='tabaka'?sold+tabakaStock:sold;return `<tr><td><b>${nm(k)}</b></td><td class="num">${sold}</td><td class="num">${remaining}</td><td class="num">${total}</td></tr>`}).join('');
+  const printWindow=window.open('','_blank');
+  printWindow.document.write(`
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <title>Inventar Hisoboti</title>
+      <style>
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{font-family:'Courier New',monospace;font-size:12px;line-height:1.4;color:#000;background:#fff;padding:10px;max-width:80mm;margin:0 auto}
+        .r-header{text-align:center;margin-bottom:8px}
+        .r-title{font-size:16px;font-weight:bold;margin-bottom:2px}
+        .r-subtitle{font-size:11px;color:#333;margin-bottom:4px}
+        .r-divider{text-align:center;margin:6px 0;font-size:10px;letter-spacing:1px}
+        table{width:100%;border-collapse:collapse;margin:10px 0}
+        th,td{text-align:left;padding:4px 2px;border-bottom:1px solid #ccc;font-size:11px}
+        th{font-weight:bold;background:#f5f5f5}
+        .num{text-align:right}
+        h2{font-size:13px;margin:12px 0 6px;font-weight:bold}
+        @media print{body{padding:0;margin:0}}
+      </style>
+    </head>
+    <body>
+      <div class="r-header">
+        <div class="r-title">FAYZ BALIQXONASI</div>
+        <div class="r-subtitle">🐟 Inventar Hisoboti</div>
+      </div>
+      <div class="r-divider">══════════════════════</div>
+      <div style="margin-bottom:8px">Sana: ${dateStr}</div>
+      <div class="r-divider">──────────────────────</div>
+      <h2>🐟 Baliq Inventari</h2>
+      <table>
+        <thead><tr><th>Turi</th><th class="num">Sotilgan</th><th class="num">Qolgan</th><th class="num">Jami</th></tr></thead>
+        <tbody>${fishRows}</tbody>
+        <tfoot><tr><td><b>Jami</b></td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0))}</td><td class="num">${kg(fishStock)}</td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0)+fishStock)}</td></tr></tfoot>
+      </table>
+      <div class="r-divider">──────────────────────</div>
+      <h2>🥤 Boshqa Mahsulotlar</h2>
+      <table>
+        <thead><tr><th>Mahsulot</th><th class="num">Sotilgan</th><th class="num">Qolgan</th><th class="num">Jami</th></tr></thead>
+        <tbody>${otherRows}</tbody>
+      </table>
+      <div class="r-divider">══════════════════════</div>
+      <div style="text-align:center;margin-top:10px;font-size:11px">Rahmat!</div>
+    </body>
+    </html>
+  `);
+  printWindow.document.close();
+  printWindow.focus();
+  setTimeout(()=>{printWindow.print();printWindow.close()},250);
 }
 
 /* ---------- SERVER BILAN ALOQA ---------- */
