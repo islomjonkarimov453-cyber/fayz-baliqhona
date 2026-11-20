@@ -91,6 +91,7 @@ async function send(){
     const t=S.tables[tb]||(S.tables[tb]={items:{}});
     ITEMS.forEach(([k])=>{if(d[k])t.items[k]=Math.round(((t.items[k]||0)+d[k])*100)/100});
     const fi={};FISH.forEach(k=>{if(d[k]>0)fi[k]=d[k]});
+    if((d.tabaka||0)>0)fi.tabaka=d.tabaka;
     if(draftFish.length)fi._fish=draftFish.map(x=>({key:x.key,kg:x.kg,onion:x.onion}));
     if(Object.keys(fi).some(k=>k!=='_fish'))S.tickets.push({id:S.seq++,table:tb,time:Date.now(),items:fi,done:false,seen:false});
     S.tickets=S.tickets.filter(t=>!(t.done&&t.seen)||Date.now()-t.time<864e5);
@@ -121,7 +122,7 @@ function receipt(s){
 /* ---------- OSHPAZ ---------- */
 function cook(){
   const open=S.tickets.filter(t=>!t.done).reverse(),done=S.tickets.filter(t=>t.done).slice(-4).reverse();
-  const tk=t=>{const det=(t.items._fish||[]);const lines=det.length?det.map(x=>`<li><b>${ITEMS.find(i=>i[0]===x.key)?.[1]||x.key}</b> — ${kg(x.kg)} kg · ${x.onion==='sovusli'?'🧅 Sovusli':'Sovussiz'}</li>`).join(''):ITEMS.filter(([k])=>t.items[k]).map(([k,n,u])=>`<li><b>${n}</b> — ${kg(t.items[k])} ${u}</li>`).join('');return `<div class="card tk ${t.done?'done':!t.acc?'new':''}" style="margin-bottom:10px"><h3>${lbl(t.table)} <small style="color:var(--mut);font-weight:400">· ${hm(t.time)}</small></h3><ul style="margin:0 0 10px;padding-left:20px">${lines}</ul>${t.done?'':`${t.acc?`<button class="btn ok" style="width:100%;font-size:18px;padding:16px" onclick="ready(${t.id})">🔥 Baliq pishdi</button>`:`<button class="btn" style="width:100%;font-size:18px;padding:16px" onclick="accept(${t.id})">🔔 Qabul qildim</button>`}`}</div>`};
+  const tk=t=>{const det=(t.items._fish||[]);const lines=det.length?det.map(x=>`<li><b>${ITEMS.find(i=>i[0]===x.key)?.[1]||x.key}</b> — ${kg(x.kg)} kg · ${x.onion==='sovusli'?'🧅 Sovusli':'Sovussiz'}</li>`):ITEMS.filter(([k])=>FISH.includes(k)&&t.items[k]).map(([k,n])=>`<li><b>${n}</b> — ${kg(t.items[k])} kg</li>`);ITEMS.filter(([k])=>!FISH.includes(k)&&t.items[k]).forEach(([k,n,u])=>lines.push(`<li><b>${n}</b> — ${kg(t.items[k])} ${u}</li>`));return `<div class="card tk ${t.done?'done':!t.acc?'new':''}" style="margin-bottom:10px"><h3>${lbl(t.table)} <small style="color:var(--mut);font-weight:400">· ${hm(t.time)}</small></h3><ul style="margin:0 0 10px;padding-left:20px">${lines.join('')}</ul>${t.done?'':`${t.acc?`<button class="btn ok" style="width:100%;font-size:18px;padding:16px" onclick="ready(${t.id})">🔥 Baliq pishdi</button>`:`<button class="btn" style="width:100%;font-size:18px;padding:16px" onclick="accept(${t.id})">🔔 Qabul qildim</button>`}`}</div>`};
   return soundBar()+`<h2 style="margin-top:0">Yangi buyurtmalar (${open.length})</h2>${open.map(tk).join('')||'<div class="card" style="color:var(--mut)">Hozircha buyurtma yoʻq</div>'}
   ${done.length?'<h2>Tayyor boʻlganlar</h2>'+done.map(tk).join(''):''}`;
 }

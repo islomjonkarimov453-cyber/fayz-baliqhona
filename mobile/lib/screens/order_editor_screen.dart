@@ -432,6 +432,10 @@ class _OrderEditorScreenState extends State<OrderEditorScreen> {
       final quantity = asDouble(order['kg']);
       if (quantity > 0) fish[key] = round2((fish[key] ?? 0) + quantity);
     }
+    // Oshpaz baliq bilan birga tabaka sonini ham ko'rishi kerak.
+    final kitchen = <String, double>{};
+    final tabaka = asDouble(items['tabaka']);
+    if (tabaka > 0) kitchen['tabaka'] = tabaka;
     final fishOrders = _fishOrders.isEmpty
         ? null
         : List<Map<String, dynamic>>.from(_fishOrders);
@@ -447,8 +451,12 @@ class _OrderEditorScreenState extends State<OrderEditorScreen> {
             address: _address.text.trim(),
             linkedTable: _store.table(_key).linkedTable,
           );
-          if (fish.isNotEmpty) {
-            await _store.createTicket(_key, fish, fishOrders: fishOrders);
+          if (fish.isNotEmpty || kitchen.isNotEmpty) {
+            await _store.createTicket(
+              _key,
+              <String, dynamic>{...fish, ...kitchen},
+              fishOrders: fishOrders,
+            );
           }
         }
       });
@@ -463,7 +471,9 @@ class _OrderEditorScreenState extends State<OrderEditorScreen> {
       });
       showMessage(
         context,
-        fish.isEmpty ? 'Buyurtma saqlandi' : 'Oshxonaga yuborildi 🐟',
+        fish.isEmpty && kitchen.isEmpty
+            ? 'Buyurtma saqlandi'
+            : 'Oshxonaga yuborildi 🐟',
       );
     } catch (error) {
       if (mounted) {

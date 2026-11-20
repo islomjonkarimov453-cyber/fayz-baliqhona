@@ -12,7 +12,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="Baliqxona">
     <link rel="apple-touch-icon" href="{% static 'images/icon-180.png' %}">
-    <link rel="stylesheet" href="{% static 'css/style.css' %}?v=16">
+    <link rel="stylesheet" href="{% static 'css/style.css' %}?v=19">
 </head>
 <body>
     <header>
@@ -25,13 +25,7 @@
     </header>
     <main id="app"></main>
     <div id="modal"></div>
-    <script src="{% static 'js/app.js' %}?v=9"></script>
-    <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', function () {
-        navigator.serviceWorker.register('/sw.js').catch(function () {});
-      });
-    }
-    </script>
+    <script src="{% static 'js/app.js' %}?v=35"></script>
+    <!-- Service worker temporarily disabled for updates -->
 </body>
 </html>

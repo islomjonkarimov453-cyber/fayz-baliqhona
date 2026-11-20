@@ -111,6 +111,34 @@ class DrfApiTests(TestCase):
         response = self.client.get('/api/v1/tickets/?done=true')
         self.assertEqual(len(response.json()), 1)
 
+    def test_ticket_keeps_tabaka_quantity(self):
+        response = self.client.post(
+            '/api/v1/tickets/',
+            {
+                'table': '2',
+                'items': {
+                    'sazan': 1.5,
+                    'tabaka': 3,
+                    '_fish': [{'key': 'sazan', 'kg': 1.5, 'onion': 'sovusli', 'cut': 'butun'}],
+                },
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        ticket = response.json()
+        self.assertEqual(ticket['items']['tabaka'], 3)
+        self.assertEqual(ticket['items']['sazan'], 1.5)
+        self.assertEqual(len(ticket['items']['_fish']), 1)
+
+        response = self.client.patch(
+            f"/api/v1/tickets/{ticket['id']}/",
+            {'items': {**ticket['items'], 'tabaka': 5}},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['items']['tabaka'], 5)
+        self.assertEqual(Ticket.objects.get(pk=ticket['id']).items['tabaka'], 5)
+
     def test_sale_creation_clears_table_state(self):
         TableState.objects.create(table_key='1', items={'sazan': 1})
 

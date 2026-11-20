@@ -1,10 +1,12 @@
 const API='/api/v1';
 const FISH=['sazan','oq','buxarski','ilonbosh','amur'];
 const ITEMS=[['sazan','Sazan','kg',0.5],['oq','Oq baliq','kg',0.5],['buxarski','Buxarski','kg',0.5],['ilonbosh','Ilonbosh','kg',0.5],['amur','Amur','kg',0.5],['non','Non','dona',1],['sous','Sous','dona',1],['fanta','Fanta','dona',1],['cola','Cola','dona',1],['tabaka','Tabaka','dona',1]];
+const OTH=['non','sous','fanta','cola','tabaka'];
 const ROOMS=7;
 const DELIV_FEE=5000;
 const DEF={prices:{sazan:80000,oq:90000,buxarski:100000,ilonbosh:110000,amur:95000,non:3000,sous:5000,fanta:12000,cola:12000,tabaka:45000},costs:{sazan:0,oq:0,buxarski:0,ilonbosh:0,amur:0,non:0,sous:0,fanta:0,cola:0,tabaka:0},tables:{},tickets:[],sales:[],seq:1,service:10,stock:{}};
 let S=norm(JSON.parse(JSON.stringify(DEF))),rev=0,cur=null,draft={},pick=false,mutating=false,fishCat='sazan',pendFish=null,draftFish=[],curFish=[],fishDirty=false;
+let lastReceiptSale=null,lastInventoryPrint=null,lastInventoryPrintData=null,lastSummaryPrint=null,lastSummaryPrintData=null,lastAdminStats=null,printBusy=false;
 const f=n=>Math.round(n).toLocaleString('ru-RU');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const kg=n=>(Math.round(n*100)/100).toString();
@@ -14,6 +16,9 @@ function normFish(x){return {key:x.key,kg:r2(+x.kg||0),onion:x.onion==='sovusli'
 function fishFromItems(items){const src=items||{};const det=((src._fish)||[]).filter(x=>x&&FISH_SET.has(x.key)&&(+x.kg>0)).map(normFish);const covered={};det.forEach(d=>covered[d.key]=r2((covered[d.key]||0)+d.kg));const out=det.slice();FISH.forEach(k=>{const qty=r2(src[k]||0);const rem=r2(qty-(covered[k]||0));if(rem>0.001)out.push({key:k,kg:rem,onion:'sovussiz',cut:'butun',legacy:true})});return out}
 function fishQtyMap(list){const m={};(list||[]).forEach(d=>{if(d&&d.kg>0)m[d.key]=r2((m[d.key]||0)+d.kg)});return m}
 function buildItems(base,draftItems,fish){const items={...(base||{})};delete items._fish;ITEMS.forEach(([k])=>{if(FISH_SET.has(k))return;const v=draftItems[k]||0;if(v!==0){const nv=r2((items[k]||0)+v);if(nv>0)items[k]=nv;else delete items[k]}});const fq=fishQtyMap(fish);FISH.forEach(k=>{if(fq[k]>0)items[k]=fq[k];else delete items[k]});if(fish&&fish.length)items._fish=fish.map(d=>({key:d.key,kg:d.kg,onion:d.onion,cut:d.cut}));return items}
+/* Oshpazga yuboriladigan ticket: baliq miqdorlari + tabaka soni + baliq tafsilotlari */
+function ticketItems(items,fish){const ti=fishQtyMap(fish);const tabaka=r2((items||{}).tabaka||0);if(tabaka>0)ti.tabaka=tabaka;if(fish&&fish.length)ti._fish=fish.map(d=>({key:d.key,kg:d.kg,onion:d.onion,cut:d.cut}));return ti}
+const hasTicketContent=ti=>Object.keys(ti).some(k=>k!=='_fish'||(ti._fish&&ti._fish.length));
 const _p=location.pathname.replace(/\//g,'');
 const LOCK=['admin','waiter','cook'].includes(_p)?_p:(_p===''?'admin':null);
 const route=()=>LOCK||(['admin','waiter','cook'].includes(location.hash.slice(1))?location.hash.slice(1):'waiter');
@@ -39,7 +44,7 @@ function render(){setTimeout(checkRing,0);
 
 /* ---------- OFITSIANT ---------- */
 function waiter(){return soundBar()+alerts()+waiterMain()}
-function alerts(){return S.tickets.filter(t=>t.done&&!t.seen).map(t=>`<div class="card" style="border-color:var(--ok);background:color-mix(in srgb,var(--ok) 15%,var(--card));margin-bottom:10px;display:flex;align-items:center;gap:10px;justify-content:space-between"><div><b>🔥 ${lbl(t.table)}: baliq pishdi!</b><br><small>${ITEMS.filter(([k])=>t.items[k]).map(([k,n])=>n+' '+kg(t.items[k])+' kg').join(', ')} · ${hm(t.doneAt||t.time)}</small></div><button class="btn ok" onclick="ack(${t.id})">Olib bordim</button></div>`).join('')}
+function alerts(){return S.tickets.filter(t=>t.done&&!t.seen).map(t=>`<div class="card" style="border-color:var(--ok);background:color-mix(in srgb,var(--ok) 15%,var(--card));margin-bottom:10px;display:flex;align-items:center;gap:10px;justify-content:space-between"><div><b>🔥 ${lbl(t.table)}: baliq pishdi!</b><br><small>${ITEMS.filter(([k])=>t.items[k]).map(([k,n,u])=>n+' '+kg(t.items[k])+' '+u).join(', ')} · ${hm(t.doneAt||t.time)}</small></div><button class="btn ok" onclick="ack(${t.id})">Olib bordim</button></div>`).join('')}
 function ack(id){return runMutation(()=>api(`/tickets/${id}/seen/`,{method:'POST'}))}
 function waiterMain(){
   if(!cur){
@@ -159,17 +164,26 @@ async function send(){
       else await api('/table-states/',{method:'POST',body:JSON.stringify({table_key:tb,...body})});
     }
     const fishChanged=draftFish.length>0||fishDirty;
-    if(fishChanged){
+    const tabakaChanged=!!r2(draft.tabaka||0);
+    if(fishChanged||tabakaChanged){
       const fresh=await api('/state/');
       const tickets=((fresh&&fresh.state&&fresh.state.tickets)||[]).filter(x=>x.table===tb);
-      for(const x of tickets.filter(y=>!y.done))await api(`/tickets/${x.id}/`,{method:'DELETE'});
       const cooked={};
       tickets.filter(y=>y.done).forEach(y=>{((y.items&&y.items._fish)||[]).forEach(d=>{cooked[d.key+'|'+r2(+d.kg||0)+'|'+d.onion+'|'+d.cut]=1})});
-      const uncooked=fishAll.filter(d=>!cooked[d.key+'|'+r2(+d.kg||0)+'|'+d.onion+'|'+d.cut]);
-      if(uncooked.length){
-        const fi=fishQtyMap(uncooked);
-        fi._fish=uncooked.map(x=>({key:x.key,kg:x.kg,onion:x.onion,cut:x.cut}));
-        await api('/tickets/',{method:'POST',body:JSON.stringify({table:tb,items:fi})});
+      const uncooked=fishAll.filter(d=>!cooked[d.key+'|'+r2(d.kg||0)+'|'+d.onion+'|'+d.cut]);
+      const ti=ticketItems(items,uncooked);
+      if(fishChanged){
+        for(const x of tickets.filter(y=>!y.done))await api(`/tickets/${x.id}/`,{method:'DELETE'});
+        if(hasTicketContent(ti))await api('/tickets/',{method:'POST',body:JSON.stringify({table:tb,items:ti})});
+      }else{
+        const pending=tickets.filter(y=>!y.done).sort((a,b)=>b.id-a.id);
+        if(pending.length){
+          const patched={...(pending[0].items||{})};
+          if(ti.tabaka>0)patched.tabaka=ti.tabaka;else delete patched.tabaka;
+          await api(`/tickets/${pending[0].id}/`,{method:'PATCH',body:JSON.stringify({items:patched})});
+        }else if(hasTicketContent(ti)){
+          await api('/tickets/',{method:'POST',body:JSON.stringify({table:tb,items:ti})});
+        }
       }
     }
     draft={};draftFish=[];fishDirty=false;curFish=fishFromItems(items);
@@ -197,6 +211,7 @@ async function closeT(){
   }catch(e){showError(e)}finally{mutating=false}
 }
 function receipt(s){
+  lastReceiptSale=s;
   const lines=ITEMS.filter(([k])=>s.items[k]).map(([k,n,u])=>`<div class="l"><span>${n} ${kg(s.items[k])} ${u}</span><span>${f(s.items[k]*s.prices[k])}</span></div>`).join('');
   const address=s.address||S.tables[s.table]?.address||'';
   const dateStr=new Date(s.time).toLocaleString('uz');
@@ -230,48 +245,164 @@ function receipt(s){
   </div>
   <div class="acts" style="margin-top:10px"><button class="btn" onclick="printReceipt()">🖨 Chekni chop etish</button><button class="btn ghost" onclick="document.getElementById('modal').innerHTML=''">Yopish</button></div></div></div>`;
 }
-function printReceipt(){
-  const receipt=document.getElementById('receipt-print');
-  if(!receipt)return;
-  const printContent=receipt.outerHTML;
-  const printWindow=window.open('','_blank');
-  printWindow.document.write(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <title>Chek №${S.sales[S.sales.length-1]?.id||''}</title>
-      <style>
-        *{margin:0;padding:0;box-sizing:border-box}
-        body{font-family:'Courier New',monospace;font-size:12px;line-height:1.4;color:#000;background:#fff;padding:10px;max-width:80mm;margin:0 auto}
-        .r-header{text-align:center;margin-bottom:8px}
-        .r-title{font-size:16px;font-weight:bold;margin-bottom:2px}
-        .r-subtitle{font-size:11px;color:#333;margin-bottom:4px}
-        .r-divider{text-align:center;margin:6px 0;font-size:10px;letter-spacing:1px}
-        .r-info{margin-bottom:6px}
-        .r-row{display:flex;justify-content:space-between;padding:2px 0}
-        .r-items{margin:8px 0}
-        .r-totals{margin-top:8px}
-        .r-total{display:flex;justify-content:space-between;font-size:14px;font-weight:bold;padding:4px 0;margin-top:4px}
-        .r-footer{text-align:center;margin-top:10px}
-        .r-thanks{font-size:12px;font-weight:bold;margin-bottom:4px}
-        .r-contact{font-size:10px;color:#666}
-        @media print{body{padding:0;margin:0}}
-      </style>
-    </head>
-    <body>${printContent}</body>
-    </html>
-  `);
-  printWindow.document.close();
-  printWindow.focus();
-  setTimeout(()=>{printWindow.print();printWindow.close();document.getElementById('modal').innerHTML=''},250);
+/* ---------- CHEK CHOP ETISH (termoprinter, 58/80 mm) ---------- */
+function receiptWidth(){
+  try{return localStorage.getItem('fb_receipt_width')==='80'?80:58}catch(e){return 58}
 }
-
+function setReceiptWidth(v){
+  try{localStorage.setItem('fb_receipt_width',v==='80'?'80':'58')}catch(e){}
+}
+function printCss(mm){
+  const fs=mm===58?9:10;
+  return {
+    page:`@page{size:${mm}mm auto;margin:0}`,
+    body:`*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      html,body{margin:0;padding:0;background:#fff;color:#000}
+      .p-root{width:${mm}mm;max-width:${mm}mm;padding:2mm 1mm;font-family:'Courier New',Courier,monospace;font-size:${fs}pt;line-height:1.25;color:#000}
+      .p-c{text-align:center}
+      .p-bold{font-weight:700}
+      .p-big{font-size:${fs+2}pt;font-weight:700;letter-spacing:.3px}
+      .p-sep{margin:2mm 0;white-space:nowrap;overflow:hidden;font-size:${fs-1}pt}
+      .p-row{display:flex;justify-content:space-between;gap:2mm;white-space:nowrap;margin:1mm 0}
+      .p-row>span:first-child{overflow:hidden;text-overflow:ellipsis}
+      .p-row>span:last-child{text-align:right;flex:none}
+      .p-total{font-size:${fs+2}pt;font-weight:700;margin-top:2mm}
+      .p-footer{margin-top:3mm;text-align:center}
+      .p-wrap{white-space:normal}
+      table{width:100%;border-collapse:collapse;font-size:${fs-1}pt}
+      th,td{padding:1mm .5mm;border-bottom:1px solid #999;text-align:left;vertical-align:top}
+      .num{text-align:right}
+      b{font-weight:700}`
+  };
+}
+function wrapPrint(body,title){
+  const c=printCss(receiptWidth());
+  return `<!DOCTYPE html><html lang="uz"><head><meta charset="utf-8"><title>${esc(title||'Chek')}</title><style>${c.page}\n${c.body}</style></head><body>${body}</body></html>`;
+}
+function printHtml(body,title){
+  const mm=receiptWidth(),c=printCss(mm);
+  document.getElementById('fb-print-style')?.remove();
+  document.getElementById('fb-print-host')?.remove();
+  const host=document.createElement('div');
+  host.id='fb-print-host';host.innerHTML=body;
+  document.body.appendChild(host);
+  const st=document.createElement('style');
+  st.id='fb-print-style';
+  st.textContent=`${c.page}
+    @media print{${c.body}
+      body>*:not(#fb-print-host){display:none !important}
+      #fb-print-host{display:block !important}
+    }
+    @media screen{#fb-print-host{position:absolute;left:-10000px;top:0;width:${mm}mm}}`;
+  document.head.appendChild(st);
+  return new Promise((resolve,reject)=>{
+    let done=false;
+    const cleanup=()=>{if(done)return;done=true;st.remove();host.remove();resolve(true)};
+    window.addEventListener('afterprint',cleanup,{once:true});
+    try{
+      window.focus();
+      window.print();
+    }catch(e){
+      cleanup();
+      const w=window.open('','_blank');
+      if(!w){reject(new Error('Brauzer chop etish oynasini ochishga ruxsat bermadi.'));return}
+      w.document.write(wrapPrint(body,title));w.document.close();
+      setTimeout(()=>{w.focus();w.print();setTimeout(()=>w.close(),1500)},200);
+      return;
+    }
+    setTimeout(cleanup,30000);
+  });
+}
+function printErr(e){
+  const msg=(e&&e.message)||e||'noma\'lum';
+  const modal=document.getElementById('modal');
+  if(modal&&modal.innerHTML){
+    let box=document.getElementById('fb-print-error');
+    if(!box){box=document.createElement('div');box.id='fb-print-error';
+      box.style.cssText='background:#7a1f1f;color:#fff;padding:12px;border-radius:10px;margin:10px 0;font-weight:600;text-align:center';
+      modal.querySelector('.modal')?.prepend(box);}
+    if(box)box.textContent='⚠️ '+msg;
+  }
+  alert('Chop etishda xatolik: '+msg);
+}
+function receiptPrintBody(s){
+  const mm=receiptWidth(),sep=ch=>`<div class="p-sep">${ch.repeat(mm===58?34:42)}</div>`;
+  const lines=ITEMS.filter(([k])=>s.items[k]).map(([k,n,u])=>
+    `<div class="p-row"><span>${esc(n)} ${kg(s.items[k])}${esc(u)}</span><span>${f(s.items[k]*(s.prices?.[k]||0))}</span></div>`).join('');
+  const address=s.address||(S.tables[s.table]||{}).address||'';
+  const dateStr=new Date(s.time).toLocaleString('uz');
+  return `<div class="p-root">
+    <div class="p-c p-big">FAYZ BALIQXONASI</div>
+    <div class="p-c">Baliqxonasi</div>
+    ${sep('=')}
+    <div class="p-row"><span>Chek No:</span><span>${esc(s.id)}</span></div>
+    <div class="p-row"><span>Sana:</span><span>${esc(dateStr)}</span></div>
+    <div class="p-row"><span>Hona:</span><span>${esc(lblx(s.table,s.linked_table||(S.tables[s.table]||{}).linked_table))}</span></div>
+    ${address?`<div class="p-row p-wrap"><span>Manzil:</span><span>${esc(address)}</span></div>`:''}
+    ${sep('-')}
+    ${lines}
+    ${sep('-')}
+    <div class="p-row"><span>Taomlar:</span><span>${f(s.sub??s.total)}</span></div>
+    ${s.pct>0?`<div class="p-row"><span>Xizmat (${s.pct}%):</span><span>${f(s.fee||0)}</span></div>`:''}
+    ${s.delivery?`<div class="p-row"><span>Dastavka:</span><span>${f(DELIV_FEE)}</span></div>`:''}
+    ${sep('=')}
+    <div class="p-row p-total"><span>JAMI:</span><span>${f(s.total)} so'm</span></div>
+    ${sep('=')}
+    <div class="p-footer"><div class="p-bold">Rahmat! Yana kutamiz</div><div>Tel: +998 50 125 14 64</div></div>
+  </div>`;
+}
+async function printViaAgent(payload){
+  const ctrl=new AbortController();
+  const timer=setTimeout(()=>ctrl.abort(),2500);
+  try{
+    const r=await fetch('http://127.0.0.1:17777/print',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload),signal:ctrl.signal
+    });
+    let d={};try{d=await r.json()}catch(e){}
+    if(!r.ok){const err=new Error(d.error||'Mahalliy printer xatosi');err.fromAgent=true;throw err}
+    return d;
+  }finally{clearTimeout(timer)}
+}
+async function printReceipt(){
+  if(printBusy)return;               // bir bosish — bitta chek, qayta bosishlar e'tiborga olinmaydi
+  if(!lastReceiptSale){alert('Avval chek oching.');return}
+  printBusy=true;
+  const s=lastReceiptSale;
+  const btn=document.querySelector('#modal [onclick="printReceipt()"]');
+  if(btn){btn.disabled=true;btn.textContent='Chop etilmoqda...'}
+  const payload={
+    id:s.id,time:s.time,table:s.table,
+    table_label:lblx(s.table,s.linked_table||(S.tables[s.table]||{}).linked_table),
+    address:s.address||(S.tables[s.table]||{}).address||'',
+    items:s.items||{},prices:s.prices||S.prices||{},
+    sub:s.sub??s.total,pct:s.pct||0,fee:s.fee||0,
+    delivery:!!s.delivery,total:s.total,width:receiptWidth()
+  };
+  try{
+    let res;
+    try{
+      res=await printViaAgent(payload);
+    }catch(e){
+      // Agent ishlamayapti yoki bu qurilmada yo'q — sayt API ga o'tamiz.
+      if(e&&e.fromAgent)throw e;
+      res=await api('/print/receipt/',{method:'POST',body:JSON.stringify(payload)});
+      if(res&&res.fallback)await printHtml(receiptPrintBody(s),'Chek');
+    }
+    document.getElementById('modal').innerHTML='';
+    lastReceiptSale=null;
+  }catch(e){printErr(e)}
+  finally{
+    printBusy=false;
+    if(btn&&btn.isConnected){btn.disabled=false;btn.textContent='🖨 Chekni chop etish'}
+  }
+}
 /* ---------- OSHPAZ ---------- */
 function ticketLines(t){
-  const det=(t.items&&t.items._fish)||[];
-  if(det.length)return det.map(x=>`<li><b>${ITEMS.find(i=>i[0]===x.key)?.[1]||x.key}</b> — ${kg(x.kg)} kg · ${x.onion==='sovusli'?' Sovusli':'Sovussiz'} · ${x.cut==='kusok'?'Kusok':'Butun'}</li>`).join('');
-  return ITEMS.filter(([k])=>t.items[k]).map(([k,n,u])=>`<li><b>${n}</b> — ${kg(t.items[k])} ${u}</li>`).join('');
+  const items=(t&&t.items)||{},det=items._fish||[];
+  const lines=det.length?det.map(x=>`<li><b>${ITEMS.find(i=>i[0]===x.key)?.[1]||x.key}</b> — ${kg(x.kg)} kg · ${x.onion==='sovusli'?' Sovusli':'Sovussiz'} · ${x.cut==='kusok'?'Kusok':'Butun'}</li>`):ITEMS.filter(([k])=>FISH_SET.has(k)&&items[k]).map(([k,n])=>`<li><b>${n}</b> — ${kg(items[k])} kg</li>`);
+  OTH.forEach(k=>{if(items[k])lines.push(`<li><b>${nm(k)}</b> — ${kg(items[k])} dona</li>`)});
+  return lines.join('');
 }
 function cook(){
   if(cur&&isS(cur))return soundBar()+orderEditor();
@@ -376,7 +507,7 @@ function admin(){
   const fishKg=FISH.reduce((a,k)=>a+qty(k),0),fishSum=FISH.reduce((a,k)=>a+amt(k),0);
   const costOf=k=>qty(k)*((S.costs||{})[k]||0);
   const profit=ITEMS.reduce((a,[k])=>a+amt(k)-costOf(k),0),costSum=ITEMS.reduce((a,[k])=>a+costOf(k),0);
-  const OTH=['non','sous','fanta','cola','tabaka'];
+  lastAdminStats={rev,fees,profit,fishKg,sl};
   const tabs=[['home','📊 Umumiy'],['inventory','📦 Inventar hisobot'],['profit','💰 Foyda'],['costs','💸 Xarid narxlari'],['fish','🐟 Baliq hisoboti'],['weights','⚖️ Ogʻirliklar'],['other','🥤 Non va ichimlik'],['sales','🧾 Sotuvlar tarixi'],['set','⚙️ Sozlama']];
   const pers=[['today','Bugun'],['week','Oxirgi 7 kun'],['all','Hammasi']];
   const kpi=(v,l,c)=>`<div class="card stat kpi" style="border-top-color:${c}"><b>${v}</b><span>${l}</span></div>`;
@@ -387,7 +518,8 @@ function admin(){
     const allQty=k=>S.sales.reduce((a,x)=>a+(x.items[k]||0),0);
     const fishStock=(S.fishList||[]).reduce((a,e)=>a+(e.kg||0),0);
     const fishByType={};
-    (S.fishList||[]).forEach(e=>{fishByType[e.key]=(fishByType[e.key]||0)+(e.kg||0)});
+    const fishCountByType={};
+    (S.fishList||[]).forEach(e=>{fishByType[e.key]=(fishByType[e.key]||0)+(e.kg||0);fishCountByType[e.key]=(fishCountByType[e.key]||0)+1});
     const tabakaStock=(S.stock||{}).tabaka||0;
     const tabakaSold=allQty('tabaka');
     b=`<div class="card" style="margin-bottom:15px;display:flex;justify-content:space-between;align-items:center;gap:10px">
@@ -395,12 +527,13 @@ function admin(){
       <button class="btn" onclick="printInventory()">🖨 Chop etish</button>
     </div>
     <h2 style="margin-top:0">🐟 Baliq inventari</h2>
-    <div class="card scroll"><table class="tt"><thead><tr><th>Baliq turi</th><th class="num">Sotilgan (kg)</th><th class="num">Qolgan (kg)</th><th class="num">Jami (kg)</th></tr></thead><tbody>${FISH.map(k=>{const sold=allQty(k);const remaining=fishByType[k]||0;const total=sold+remaining;return `<tr><td><b>${nm(k)}</b></td><td class="num">${kg(sold)}</td><td class="num" style="color:${remaining>0?'var(--ok)':'var(--bad)'}">${kg(remaining)}</td><td class="num">${kg(total)}</td></tr>`}).join('')}</tbody><tfoot><tr><td><b>Jami</b></td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0))}</td><td class="num">${kg(fishStock)}</td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0)+fishStock)}</td></tr></tfoot></table></div>
+    <div class="card scroll"><table class="tt"><thead><tr><th>Baliq turi</th><th class="num">Sotilgan (kg)</th><th class="num">Qolgan (kg, dona)</th><th class="num">Jami (kg)</th></tr></thead><tbody>${FISH.map(k=>{const sold=allQty(k);const remaining=fishByType[k]||0;const remainingCount=fishCountByType[k]||0;const total=sold+remaining;return `<tr><td><b>${nm(k)}</b></td><td class="num">${kg(sold)}</td><td class="num" style="color:${remaining>0?'var(--ok)':'var(--bad)'}">${kg(remaining)} (${remainingCount} dona)</td><td class="num">${kg(total)}</td></tr>`}).join('')}</tbody><tfoot><tr><td><b>Jami</b></td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0))}</td><td class="num">${kg(fishStock)} (${Object.values(fishCountByType).reduce((a,b)=>a+b,0)} dona)</td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0)+fishStock)}</td></tr></tfoot></table></div>
     <h2>🥤 Boshqa mahsulotlar</h2>
     <div class="card scroll"><table class="tt"><thead><tr><th>Mahsulot</th><th class="num">Sotilgan (dona)</th><th class="num">Qolgan (dona)</th><th class="num">Jami (dona)</th></tr></thead><tbody>${OTH.map(k=>{const sold=allQty(k);const remaining=k==='tabaka'?tabakaStock:'—';const total=k==='tabaka'?sold+tabakaStock:sold;return `<tr><td><b>${nm(k)}</b></td><td class="num">${sold}</td><td class="num" style="color:${k==='tabaka'?(tabakaStock>0?'var(--ok)':'var(--bad)'):'var(--mut)'}">${remaining}</td><td class="num">${total}</td></tr>`}).join('')}</tbody></table></div>`;
   }else if(atab==='home'){
     const busy=Object.entries(S.tables).filter(([n,t])=>money(t.items)>0);
-    b=`<div class="grid">${kpi(f(rev)+SM,'Umumiy tushum (xizmat bilan)','var(--pri)')}${kpi(f(rev-fees)+SM,'Taomlar summasi','var(--ok)')}${kpi(f(fees)+SM,'Xizmat haqi','var(--warn)')}${kpi(sl.length,'Chiqarilgan cheklar','var(--mut)')}${kpi(f(profit)+SM,'Sof foyda','var(--ok)')}${kpi(kg(fishKg)+' kg','Sotilgan baliq','var(--pri)')}${kpi(busy.filter(([n])=>!isS(n)).length+' / '+ROOMS,'Hozir band honalar','var(--bad)')}</div>
+    b=`<div class="card" style="margin-bottom:15px;display:flex;justify-content:space-between;align-items:center;gap:10px"><div><b>📊 Umumiy hisobot</b><br><small style="color:var(--mut)">Kunlik yakun va oxirgi cheklar</small></div><button class="btn" onclick="printSummary()">🖨 Chop etish</button></div>
+    <div class="grid">${kpi(f(rev)+SM,'Umumiy tushum (xizmat bilan)','var(--pri)')}${kpi(f(rev-fees)+SM,'Taomlar summasi','var(--ok)')}${kpi(f(fees)+SM,'Xizmat haqi','var(--warn)')}${kpi(sl.length,'Chiqarilgan cheklar','var(--mut)')}${kpi(f(profit)+SM,'Sof foyda','var(--ok)')}${kpi(kg(fishKg)+' kg','Sotilgan baliq','var(--pri)')}${kpi(busy.filter(([n])=>!isS(n)).length+' / '+ROOMS,'Hozir band honalar','var(--bad)')}</div>
     <h2>Hozir band honalar</h2><div class="card">${busy.map(([n,t])=>`<div class="row"><div class="n"><b>${lbl(n)}</b>${t.address?`<br><small style="color:var(--mut)">📍 ${esc(t.address)}</small>`:''}</div><div class="sum">${f(grand(t.items,n))}${SM}</div></div>`).join('')||'<span style="color:var(--mut)">Hamma hona boʻsh</span>'}</div>
     <h2>Oxirgi cheklar</h2>${salesTable(sl.slice(-5).reverse())}`;
   }else if(atab==='fish'){
@@ -424,7 +557,7 @@ function admin(){
     const closed=isClosedDate(sel);
     b=`<div class="card" style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><b>${sel}</b>${closed?' · <span style="color:var(--ok)">Yopilgan</span>':''}<br><small style="color:var(--mut)">Oxirgi ${S.retentionDays||10} kun saqlanadi</small></div><button class="btn" onclick="closeDay()" ${closed?'disabled style="opacity:.5"':''}>🔒 Bugungi kunni yopish</button></div>`+salesTable(sl.slice().reverse());
   }else{
-    b=`<h2 style="margin-top:0">🐟 Baliq narxlari (1 kg)</h2><div class="pr">${FISH.map(inp).join('')}</div><h2>🥤 Non va ichimliklar (1 dona)</h2><div class="pr">${OTH.map(inp).join('')}</div><h2>📦 Qoldiq</h2><div class="card"><p style="color:var(--mut);font-size:13px;margin-top:0">Tabaka — nechta dona qoldigʻi bor. Sotilganda avtomatik kamayadi.</p><div class="pr"><div><label>Tabaka qoldigʻi (dona)</label><input type="number" min="0" step="1" value="${(S.stock||{}).tabaka||0}" onchange="setStock('tabaka',this.value)"></div></div></div><h2>Xizmat haqi</h2><div class="pr"><div><label>Foiz (%)</label><input type="number" min="0" max="100" value="${svc()}" onchange="setSvc(this.value)"></div></div><h2>Xavfli boʻlim</h2><button class="btn bad" onclick="resetAll()">Barcha sotuvlarni tozalash</button><div style="height:10px"></div><button class="btn bad" onclick="clearSales()">Faqat barcha cheklarni o‘chirish</button>`;
+    b=`<h2 style="margin-top:0">🐟 Baliq narxlari (1 kg)</h2><div class="pr">${FISH.map(inp).join('')}</div><h2>🥤 Non va ichimliklar (1 dona)</h2><div class="pr">${OTH.map(inp).join('')}</div><h2>📦 Qoldiq</h2><div class="card"><p style="color:var(--mut);font-size:13px;margin-top:0">Tabaka — nechta dona qoldigʻi bor. Sotilganda avtomatik kamayadi.</p><div class="pr"><div><label>Tabaka qoldigʻi (dona)</label><input type="number" min="0" step="1" value="${(S.stock||{}).tabaka||0}" onchange="setStock('tabaka',this.value)"></div></div></div><h2>Xizmat haqi</h2><div class="pr"><div><label>Foiz (%)</label><input type="number" min="0" max="100" value="${svc()}" onchange="setSvc(this.value)"></div></div><h2>🖨 Chek printersi</h2><div class="pr"><div><label>Chek qogʻozi eni</label><select onchange="setReceiptWidth(this.value)"><option value="58" ${receiptWidth()===58?'selected':''}>58 mm</option><option value="80" ${receiptWidth()===80?'selected':''}>80 mm</option></select></div></div><p style="color:var(--mut);font-size:13px;margin-top:6px">Chop etish tugmasi termoprinterga toʻgʻri keladigan en bilan chek chiqaradi. Printer kompyuterda standart printer qilib oʻrnatilgan boʻlishi kerak.</p><h2>Xavfli boʻlim</h2><button class="btn bad" onclick="resetAll()">Barcha sotuvlarni tozalash</button><div style="height:10px"></div><button class="btn bad" onclick="clearSales()">Faqat barcha cheklarni o‘chirish</button>`;
   }
   return `<div class="adm"><aside class="side">${tabs.map(([k,t])=>`<button class="${atab===k?'on':''}" onclick="setTab('${k}')">${t}</button>`).join('')}</aside><section>${atab==='set'?'':`<div class="per">${pers.map(([k,t])=>`<button class="${aper===k?'on':''}" onclick="setPer('${k}')">${t}</button>`).join('')}<input type="date" value="${sdate}" onchange="setDate(this.value)" style="margin-left:auto;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--tx)"></div>`}${b}</section></div>`;
 }
@@ -460,74 +593,150 @@ function printInventory(){
   const allQty=k=>S.sales.reduce((a,x)=>a+(x.items[k]||0),0);
   const fishStock=(S.fishList||[]).reduce((a,e)=>a+(e.kg||0),0);
   const fishByType={};
-  (S.fishList||[]).forEach(e=>{fishByType[e.key]=(fishByType[e.key]||0)+(e.kg||0)});
+  const fishCountByType={};
+  (S.fishList||[]).forEach(e=>{fishByType[e.key]=(fishByType[e.key]||0)+(e.kg||0);fishCountByType[e.key]=(fishCountByType[e.key]||0)+1});
   const tabakaStock=(S.stock||{}).tabaka||0;
   const dateStr=new Date().toLocaleString('uz');
-  const fishRows=FISH.map(k=>`<tr><td><b>${nm(k)}</b></td><td class="num">${kg(allQty(k))}</td><td class="num">${kg(fishByType[k]||0)}</td><td class="num">${kg(allQty(k)+(fishByType[k]||0))}</td></tr>`).join('');
+  const fishRows=FISH.map(k=>{const sold=allQty(k);const remaining=fishByType[k]||0;const remainingCount=fishCountByType[k]||0;const total=sold+remaining;return `<tr><td><b>${nm(k)}</b></td><td class="num">${kg(sold)}</td><td class="num">${kg(remaining)} (${remainingCount} dona)</td><td class="num">${kg(total)}</td></tr>`}).join('');
   const otherRows=OTH.map(k=>{const sold=allQty(k);const remaining=k==='tabaka'?tabakaStock:'—';const total=k==='tabaka'?sold+tabakaStock:sold;return `<tr><td><b>${nm(k)}</b></td><td class="num">${sold}</td><td class="num">${remaining}</td><td class="num">${total}</td></tr>`}).join('');
-  const printWindow=window.open('','_blank');
-  printWindow.document.write(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <title>Inventar Hisoboti</title>
-      <style>
-        *{margin:0;padding:0;box-sizing:border-box}
-        body{font-family:'Courier New',monospace;font-size:12px;line-height:1.4;color:#000;background:#fff;padding:10px;max-width:80mm;margin:0 auto}
-        .r-header{text-align:center;margin-bottom:8px}
-        .r-title{font-size:16px;font-weight:bold;margin-bottom:2px}
-        .r-subtitle{font-size:11px;color:#333;margin-bottom:4px}
-        .r-divider{text-align:center;margin:6px 0;font-size:10px;letter-spacing:1px}
-        table{width:100%;border-collapse:collapse;margin:10px 0}
-        th,td{text-align:left;padding:4px 2px;border-bottom:1px solid #ccc;font-size:11px}
-        th{font-weight:bold;background:#f5f5f5}
-        .num{text-align:right}
-        h2{font-size:13px;margin:12px 0 6px;font-weight:bold}
-        @media print{body{padding:0;margin:0}}
-      </style>
-    </head>
-    <body>
-      <div class="r-header">
-        <div class="r-title">FAYZ BALIQXONASI</div>
-        <div class="r-subtitle">🐟 Inventar Hisoboti</div>
-      </div>
-      <div class="r-divider">══════════════════════</div>
-      <div style="margin-bottom:8px">Sana: ${dateStr}</div>
-      <div class="r-divider">──────────────────────</div>
-      <h2>🐟 Baliq Inventari</h2>
-      <table>
-        <thead><tr><th>Turi</th><th class="num">Sotilgan</th><th class="num">Qolgan</th><th class="num">Jami</th></tr></thead>
-        <tbody>${fishRows}</tbody>
-        <tfoot><tr><td><b>Jami</b></td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0))}</td><td class="num">${kg(fishStock)}</td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0)+fishStock)}</td></tr></tfoot>
-      </table>
-      <div class="r-divider">──────────────────────</div>
-      <h2>🥤 Boshqa Mahsulotlar</h2>
-      <table>
-        <thead><tr><th>Mahsulot</th><th class="num">Sotilgan</th><th class="num">Qolgan</th><th class="num">Jami</th></tr></thead>
-        <tbody>${otherRows}</tbody>
-      </table>
-      <div class="r-divider">══════════════════════</div>
-      <div style="text-align:center;margin-top:10px;font-size:11px">Rahmat!</div>
-    </body>
-    </html>
-  `);
-  printWindow.document.close();
-  printWindow.focus();
-  setTimeout(()=>{printWindow.print();printWindow.close()},250);
+  const soldFish=FISH.reduce((a,k)=>a+allQty(k),0);
+  lastInventoryPrint=`<div class="p-root">
+    <div class="p-c p-big">FAYZ BALIQXONASI</div>
+    <div class="p-c">Inventar hisoboti</div>
+    <div class="p-sep">==================================</div>
+    <div class="p-row"><span>Sana:</span><span>${esc(dateStr)}</span></div>
+    <div class="p-sep">----------------------------------</div>
+    <div class="p-bold">Baliq inventari</div>
+    <table><thead><tr><th>Turi</th><th class="num">Sotilgan</th><th class="num">Qolgan</th><th class="num">Jami</th></tr></thead><tbody>${fishRows}</tbody>
+      <tfoot><tr><td><b>Jami</b></td><td class="num">${kg(soldFish)}</td><td class="num">${kg(fishStock)}</td><td class="num">${kg(soldFish+fishStock)}</td></tr></tfoot></table>
+    <div class="p-sep">----------------------------------</div>
+    <div class="p-bold">Boshqa mahsulotlar</div>
+    <table><thead><tr><th>Mahsulot</th><th class="num">Sotilgan</th><th class="num">Qolgan</th><th class="num">Jami</th></tr></thead><tbody>${otherRows}</tbody></table>
+    <div class="p-sep">==================================</div>
+    <div class="p-footer">Rahmat!</div>
+  </div>`;
+  lastInventoryPrintData={
+    kind:'inventory',width:receiptWidth(),date:dateStr,
+    fish:FISH.map(k=>({label:nm(k),sold:allQty(k),remaining:fishByType[k]||0,count:fishCountByType[k]||0})),
+    other:OTH.map(k=>({label:nm(k),sold:allQty(k),remaining:k==='tabaka'?tabakaStock:'—'})),
+    totals:{fishSold:soldFish,fishRemaining:fishStock}
+  };
+  document.getElementById('modal').innerHTML=`<div class="modal"><div><div class="acts" style="margin-bottom:10px;position:sticky;top:0;z-index:2;background:var(--card)"><button class="btn" onclick="printInventoryModal()">🖨 Chop etish</button><button class="btn ghost" onclick="document.getElementById('modal').innerHTML=''">Yopish</button></div><div class="rc" id="inventory-print">
+    <div class="r-header">
+      <div class="r-title">FAYZ BALIQXONASI</div>
+      <div class="r-subtitle">🐟 Inventar Hisoboti</div>
+    </div>
+    <div class="r-divider">══════════════════════</div>
+    <div class="r-info">
+      <div class="r-row"><span>Sana:</span><span>${dateStr}</span></div>
+    </div>
+    <div class="r-divider">──────────────────────</div>
+    <div style="margin:8px 0;font-weight:bold">🐟 Baliq Inventari</div>
+    <table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:11px">
+      <thead><tr><th style="text-align:left;padding:2px">Turi</th><th style="text-align:right;padding:2px">Sotilgan (kg)</th><th style="text-align:right;padding:2px">Qolgan (kg, dona)</th><th style="text-align:right;padding:2px">Jami (kg)</th></tr></thead>
+      <tbody>${fishRows}</tbody>
+      <tfoot><tr><td style="font-weight:bold">Jami</td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0))}</td><td class="num">${kg(fishStock)} (${Object.values(fishCountByType).reduce((a,b)=>a+b,0)} dona)</td><td class="num">${kg(FISH.reduce((a,k)=>a+allQty(k),0)+fishStock)}</td></tr></tfoot>
+    </table>
+    <div class="r-divider">──────────────────────</div>
+    <div style="margin:8px 0;font-weight:bold">🥤 Boshqa Mahsulotlar</div>
+    <table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:11px">
+      <thead><tr><th style="text-align:left;padding:2px">Mahsulot</th><th style="text-align:right;padding:2px">Sotilgan</th><th style="text-align:right;padding:2px">Qolgan</th><th style="text-align:right;padding:2px">Jami</th></tr></thead>
+      <tbody>${otherRows}</tbody>
+    </table>
+    <div class="r-divider">══════════════════════</div>
+    <div class="r-footer">
+      <div class="r-thanks">Rahmat!</div>
+    </div>
+  </div></div></div>`;
+}
+async function printInventoryModal(){
+  if(printBusy)return;
+  if(!lastInventoryPrintData){alert('Avval inventar hisobotini oching.');return}
+  printBusy=true;
+  const btn=document.querySelector('#modal [onclick="printInventoryModal()"]');
+  if(btn){btn.disabled=true;btn.textContent='Chop etilmoqda...'}
+  try{
+    let res;
+    try{
+      res=await printViaAgent(lastInventoryPrintData);
+    }catch(e){
+      if(e&&e.fromAgent)throw e;
+      res=await api('/print/receipt/',{method:'POST',body:JSON.stringify(lastInventoryPrintData)});
+      if(res&&res.fallback)await printHtml(lastInventoryPrint,'Inventar hisoboti');
+    }
+    document.getElementById('modal').innerHTML='';
+    lastInventoryPrint=null;
+    lastInventoryPrintData=null;
+  }catch(e){printErr(e)}
+  finally{
+    printBusy=false;
+    if(btn&&btn.isConnected){btn.disabled=false;btn.textContent='🖨 Chop etish'}
+  }
+}
+
+function printSummary(){
+  if(!lastAdminStats){alert('Avval Umumiy boʻlimini oching.');return}
+  const {rev,fees,profit,fishKg,sl}=lastAdminStats;
+  const dateStr=new Date().toLocaleString('uz');
+  const busy=Object.entries(S.tables).filter(([n,t])=>money(t.items)>0);
+  const payload={
+    kind:'summary',width:receiptWidth(),date:dateStr,
+    rows:[
+      {label:'Umumiy tushum:',value:f(rev)+SM},
+      {label:'Taomlar summasi:',value:f(rev-fees)+SM},
+      {label:'Xizmat haqi:',value:f(fees)+SM},
+      {label:'Chiqarilgan cheklar:',value:String(sl.length)},
+      {label:'Sof foyda:',value:f(profit)+SM},
+      {label:'Sotilgan baliq:',value:kg(fishKg)+' kg'}
+    ],
+    rooms:busy.map(([n,t])=>({label:lbl(n),value:f(grand(t.items,n))+SM,address:t.address||''})),
+    sales:sl.slice(-5).reverse().map(s=>({id:s.id,table:lbl(s.table),value:f(s.total)+SM}))
+  };
+  lastSummaryPrintData=payload;
+  const l=(a,b)=>`<div class="l"><span>${esc(a)}</span><span>${esc(b)}</span></div>`;
+  const rowsHtml=payload.rows.map(r=>l(r.label,r.value)).join('');
+  const roomsHtml=payload.rooms.length?payload.rooms.map(r=>l(r.label,r.value)+(r.address?`<div class="l"><span>${esc(r.address)}</span><span></span></div>`:'')).join(''):l('Hamma hona bo\'sh','');
+  const salesHtml=payload.sales.length?payload.sales.map(s=>l('#'+s.id+' '+s.table,s.value)).join(''):l('Chek yo\'q','');
+  lastSummaryPrint=`<div class="p-root"><div class="p-c p-big">FAYZ BALIQXONASI</div><div class="p-c">Umumiy hisobot</div><div class="p-sep">==================================</div><div class="p-row"><span>Sana:</span><span>${esc(dateStr)}</span></div>${rowsHtml}<div class="p-sep">----------------------------------</div><div class="p-bold">Band honalar</div>${roomsHtml}<div class="p-sep">----------------------------------</div><div class="p-bold">Oxirgi cheklar</div>${salesHtml}<div class="p-sep">==================================</div><div class="p-footer">Rahmat!</div></div>`;
+  document.getElementById('modal').innerHTML=`<div class="modal"><div><div class="acts" style="margin-bottom:10px;position:sticky;top:0;z-index:2;background:var(--card)"><button class="btn" onclick="printSummaryModal()">🖨 Chop etish</button><button class="btn ghost" onclick="document.getElementById('modal').innerHTML=''">Yopish</button></div><div class="rc"><div class="r-header"><div class="r-title">FAYZ BALIQXONASI</div><div class="r-subtitle">📊 Umumiy hisobot</div></div><div class="r-divider">══════════════════════</div><div class="l"><span>Sana:</span><span>${esc(dateStr)}</span></div>${rowsHtml}<div class="r-divider">──────────────────────</div><div style="margin:8px 0;font-weight:bold">Band honalar</div>${roomsHtml}<div class="r-divider">──────────────────────</div><div style="margin:8px 0;font-weight:bold">Oxirgi cheklar</div>${salesHtml}<div class="r-divider">══════════════════════</div><div class="r-footer"><div class="r-thanks">Rahmat!</div></div></div></div></div>`;
+}
+async function printSummaryModal(){
+  if(printBusy)return;
+  if(!lastSummaryPrintData){alert('Avval umumiy hisobotni oching.');return}
+  printBusy=true;
+  const btn=document.querySelector('#modal [onclick="printSummaryModal()"]');
+  if(btn){btn.disabled=true;btn.textContent='Chop etilmoqda...'}
+  try{
+    let res;
+    try{
+      res=await printViaAgent(lastSummaryPrintData);
+    }catch(e){
+      if(e&&e.fromAgent)throw e;
+      res=await api('/print/receipt/',{method:'POST',body:JSON.stringify(lastSummaryPrintData)});
+      if(res&&res.fallback)await printHtml(lastSummaryPrint,'Umumiy hisobot');
+    }
+    document.getElementById('modal').innerHTML='';
+    lastSummaryPrint=null;
+    lastSummaryPrintData=null;
+  }catch(e){printErr(e)}
+  finally{
+    printBusy=false;
+    if(btn&&btn.isConnected){btn.disabled=false;btn.textContent='🖨 Chop etish'}
+  }
 }
 
 /* ---------- SERVER BILAN ALOQA ---------- */
 function norm(x){x=x||{};x.prices={...DEF.prices,...(x.prices||{})};x.costs={...DEF.costs,...(x.costs||{})};x.tables=x.tables||{};x.tickets=x.tickets||[];x.sales=x.sales||[];x.seq=x.seq||1;if(x.service==null)x.service=10;x.fishList=x.fishList||[];x.stock=x.stock||{};x.closedDates=x.closedDates||[];x.retentionDays=x.retentionDays||10;for(const k in x.tables){const t=x.tables[k];if(t)t.items=t.items||{}}x.tickets.forEach(t=>{if(t)t.items=t.items||{}});x.sales.forEach(s=>{if(s){s.items=s.items||{};s.prices=s.prices||{}}});return x}
 function apply(d){S=norm(d.state);rev=(d.rev!=null?d.rev:(d.state&&d.state._rev)||0)}
 function status(ok){const e=document.getElementById('st');if(e){e.textContent=ok?'\u25cf onlayn':'\u25cf aloqa yoʻq';e.style.color=ok?'var(--ok)':'var(--bad)'}}
-function errText(d){
-  if(!d)return 'HTTP xato';
-  if(typeof d==='string')return d;
-  if(d.error)return d.error;
-  if(d.detail)return d.detail;
+function errText(d,code){
+  const p=code?'HTTP '+code+': ':'HTTP xato: ';
+  if(!d)return p+'server javobi notoʻgʻri (JSON emas)';
+  if(typeof d==='string')return p+d;
+  if(d.error)return p+d.error;
+  if(d.detail)return p+d.detail;
   const first=Object.entries(d)[0];
-  return first?first[0]+': '+[].concat(first[1]).join(', '):'HTTP xato';
+  return p+(first?first[0]+': '+[].concat(first[1]).join(', '):'nomaʼlum xato');
 }
 async function api(path,opts={}){
   let r;
@@ -537,9 +746,9 @@ async function api(path,opts={}){
     status(false);
     throw new Error('Server bilan aloqa yoʻq. Qayta urinib koʻring.');
   }
-  let d={};
+  let d=null;
   try{d=await r.json()}catch(_){}
-  if(!r.ok)throw new Error(errText(d));
+  if(!r.ok)throw new Error(errText(d,r.status));
   status(true);
   return d;
 }
