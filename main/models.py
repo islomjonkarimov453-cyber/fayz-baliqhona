@@ -39,6 +39,12 @@ class Order(models.Model):
     status = models.CharField(max_length=50, default='Yangi')
     total_price = models.DecimalField(max_digits=12, decimal_places=2, default=0)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['status']),
+            models.Index(fields=['created_at']),
+        ]
+
     def __str__(self):
         return f'Buyurtma #{self.id}'
 
@@ -60,6 +66,9 @@ class AppState(models.Model):
     seq_s = models.IntegerField(default=0)
     fish_list = models.JSONField(default=list)
     stock = models.JSONField(default=dict)
+    # Kunlik inventar hisobi: {'date': 'YYYY-MM-DD', 'sold': {key: kg/dona}}.
+    # Sotuvlar 10 kundan keyin o'chiriladi, lekin bu hisob saqlanib qoladi.
+    inventory = models.JSONField(default=dict)
     costs = models.JSONField(default=dict)
     closed_dates = models.JSONField(default=list)
     _rev = models.IntegerField(default=0)
@@ -80,6 +89,7 @@ class AppState(models.Model):
             'seqS': self.seq_s,
             'fishList': self.fish_list or [],
             'stock': self.stock or {},
+            'inventory': self.inventory or {},
             'costs': self.costs or {},
             'closedDates': self.closed_dates or [],
             '_rev': self._rev,
@@ -120,6 +130,13 @@ class Ticket(models.Model):
     seen = models.BooleanField(default=False)
     done_at = models.BigIntegerField(null=True, blank=True)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['done', 'acc']),
+            models.Index(fields=['table_key']),
+            models.Index(fields=['time']),
+        ]
+
     def __str__(self):
         return f'Ticket #{self.id} - {self.table_key}'
 
@@ -151,6 +168,12 @@ class Sale(models.Model):
     prices = models.JSONField(default=dict)
     linked_table = models.CharField(max_length=50, blank=True, null=True)
     delivery = models.BooleanField(default=False)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['time']),
+            models.Index(fields=['table_key']),
+        ]
 
     def __str__(self):
         return f'Sale #{self.id} - {self.table_key}'

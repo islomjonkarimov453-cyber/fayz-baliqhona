@@ -4,6 +4,7 @@ __pycache__/
 db.sqlite3
 staticfiles/
 media/
+.fayz-realtime
 mobile/build/
 mobile/.dart_tool/
 mobile/.flutter-plugins*

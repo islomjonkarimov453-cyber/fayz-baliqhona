@@ -57,11 +57,13 @@ function waiterMain(){
   return h;
 }
 function fishPicker(){
-  if(pendFish)return `<div class="card" style="margin-top:8px;border-color:var(--warn)"><b>🐟 ${ITEMS.find(x=>x[0]===pendFish.key)[1]} — ${kg(pendFish.kg)} kg</b><div style="margin:8px 0;color:var(--mut);font-size:13px">Qanday tayyorlaymiz?</div><div class="grid"><button class="btn ok" onclick="confirmOnion('sovusli')">🧅 Sovusli</button><button class="btn" onclick="confirmOnion('sovussiz')">Sovussiz</button></div></div>`;
+  if(pendFish)return `<div class="card" style="margin-top:8px;border-color:var(--warn)"><b>🐟 ${ITEMS.find(x=>x[0]===pendFish.key)[1]} — ${kg(pendFish.kg)} kg</b><div style="margin:8px 0;color:var(--mut);font-size:13px">Qanday tayyorlaymiz?</div><div class="grid"><button class="btn ok" onclick="confirmOnion('sovusli')">🧅 Sovusli</button><button class="btn" onclick="confirmOnion('sovussiz')">Sovussiz</button></div><div style="margin-top:10px"><button class="btn ghost" style="width:100%" onclick="cancelPickFish()">← Bekor qilish</button></div></div>`;
+  const picked=new Set((draftFish||[]).map(d=>d.id).filter(v=>v!=null));
+  const avail=(fishRes||[]).filter(e=>!picked.has(e.id));
   let h=`<div style="margin-top:8px"><div style="display:flex;gap:8px"><input type="number" inputmode="decimal" step="0.1" min="0" placeholder="Ogʻirligi (kg), masalan 1.3" value="${fishQ}" onchange="fishQ=this.value;searchFish()" style="flex:1"><button class="btn" onclick="searchFish()">🔍 Qidirish</button></div>`;
   if(fishRes===null)h+='<div style="color:var(--mut);font-size:12px;margin-top:6px">Admin kiritgan baliq ogʻirligini yozing</div>';
-  else if(!fishRes.length)h+='<div style="color:var(--bad);font-weight:700;margin-top:6px">😕 Bunday ogʻirlikdagi baliq yoʻq</div>';
-  else h+='<div class="grid" style="margin-top:8px">'+fishRes.map(e=>`<button class="btn" onclick="pickFish(${e.id})">${ITEMS.find(x=>x[0]===e.key)[1]}<br><small>${kg(e.kg)} kg · ${f(S.prices[e.key])} soʻm/kg</small></button>`).join('')+'</div>';
+  else if(!avail.length)h+='<div style="color:var(--bad);font-weight:700;margin-top:6px">😕 Tanlash uchun mos baliq qolmadi</div>';
+  else h+='<div class="grid" style="margin-top:8px">'+avail.map(e=>`<button class="btn" onclick="pickFish(${e.id})">${ITEMS.find(x=>x[0]===e.key)[1]}<br><small>${kg(e.kg)} kg · ${f(S.prices[e.key])} soʻm/kg</small></button>`).join('')+'</div>';
   h+='<div style="color:var(--mut);font-size:12px;margin:8px 0 4px">yoki tez qoʻshish:</div><div class="grid">'+FISH.map(q=>`<button class="btn ghost" onclick="quickFish('${q}')">${ITEMS.find(x=>x[0]===q)[1]}<br><small>+0.5 kg</small></button>`).join('')+'</div></div>';
   return h;
 }
@@ -71,13 +73,15 @@ function searchFish(){
   fishRes=(S.fishList||[]).filter(e=>Math.abs((e.kg||0)-q)<=0.5).sort((a,b)=>Math.abs(a.kg-q)-Math.abs(b.kg-q)).slice(0,6);
   render();
 }
-function pickFish(id){const e=(S.fishList||[]).find(x=>x.id===id);if(e){pendFish={key:e.key,kg:e.kg};render()}}
+function pickFish(id){const e=(S.fishList||[]).find(x=>x.id===id);if(!e)return;if((draftFish||[]).some(d=>d.id===e.id))return;pendFish={id:e.id,key:e.key,kg:e.kg};render()}
+function cancelPickFish(){pendFish=null;render()}
 function quickFish(k){pendFish={key:k,kg:0.5};render()}
 function confirmOnion(onion){
   if(!pendFish)return;
-  const {key,kg:w}=pendFish;
+  const {id,key,kg:w}=pendFish;
+  if(id!=null&&(draftFish||[]).some(d=>d.id===id)){pendFish=null;render();return}
   draft[key]=Math.round(((draft[key]||0)+w)*100)/100;
-  draftFish.push({key,kg:w,onion});
+  draftFish.push({id,key,kg:w,onion});
   pendFish=null;pick=false;render();
 }
 function addFish(k){pendFish={key:k,kg:0.5};render()}

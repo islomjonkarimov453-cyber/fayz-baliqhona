@@ -62,7 +62,7 @@ h2{font-size:19px;margin:20px 0 10px;font-family:'Playfair Display',serif;color:
 .pr input,.pr select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--tx);font-size:16px;margin-top:4px}
 .pr input:focus,.pr select:focus{outline:none;border-color:var(--terra);box-shadow:0 0 0 3px rgba(234,88,12,.15)}
 .modal{position:fixed;inset:0;background:rgba(30,24,10,.5);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:14px;z-index:20}
-.modal>div{background:var(--card);color:var(--tx);width:100%;max-width:380px;padding:20px;border-radius:18px;box-shadow:0 20px 60px rgba(0,0,0,.3);border:1px solid var(--gold-soft)}
+.modal>div{background:var(--card);color:var(--tx);width:100%;max-width:380px;padding:20px;border-radius:18px;box-shadow:0 20px 60px rgba(0,0,0,.3);border:1px solid var(--gold-soft);max-height:92vh;overflow-y:auto}
 .rc{background:#fffdf6;color:#2e2a1c;width:100%;max-width:340px;padding:20px;border-radius:6px;font:14px/1.6 'Courier New',monospace;border:1px dashed #b8a06a}
 .rc hr{border:0;border-top:1px dashed #b8a06a;margin:8px 0}
 .rc .l{display:flex;justify-content:space-between}

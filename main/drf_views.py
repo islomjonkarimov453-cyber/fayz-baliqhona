@@ -19,6 +19,10 @@ from .drf_serializers import (
     _recalculate_order_total,
     now_ms,
 )
+from .print_queue import TOKEN as PRINT_TOKEN
+from .print_queue import ack as print_ack
+from .print_queue import enqueue as print_enqueue
+from .print_queue import pending as print_pending
 from .models import (
     AppState,
     Category,
@@ -34,13 +38,15 @@ from .state import (
     FISH_KEYS,
     OTHER_KEYS,
     PRODUCT_LABELS,
-    STOCK_KEYS,
     bump_revision,
     close_current_day,
     consume_fish_list,
     consume_stock,
+    count_fish_sold,
     load_state_from_db,
     notify_subscribers,
+    restore_fish_list,
+    restore_stock,
 )
 
 
@@ -157,8 +163,17 @@ class TicketViewSet(RevisionMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         ticket = serializer.save()
+        # Baliq faqat qoldiq ro'yxatidan o'chiriladi; sotilganlar hisobiga
+        # faqat chek chiqarilganda qo'shiladi (ikki marta hisoblanmasligi uchun).
         consume_fish_list(ticket.items)
-        bump_revision()
+        bump_revision(kind='ticket_new', ticket=ticket)
+
+    def perform_destroy(self, instance):
+        items = dict(instance.items or {})
+        table_key = instance.table_key
+        instance.delete()
+        restore_fish_list(items)
+        bump_revision(kind='ticket_delete', table=table_key)
 
     def get_queryset(self):
         queryset = Ticket.objects.order_by('id')
@@ -176,7 +191,7 @@ class TicketViewSet(RevisionMixin, viewsets.ModelViewSet):
         ticket = self.get_object()
         ticket.acc = True
         ticket.save(update_fields=['acc'])
-        bump_revision()
+        bump_revision(kind='ticket_accept', ticket=ticket)
         return Response(self.get_serializer(ticket).data)
 
     @action(detail=True, methods=['post'])
@@ -186,7 +201,7 @@ class TicketViewSet(RevisionMixin, viewsets.ModelViewSet):
         ticket.seen = False
         ticket.done_at = now_ms()
         ticket.save(update_fields=['done', 'seen', 'done_at'])
-        bump_revision()
+        bump_revision(kind='ticket_ready', ticket=ticket)
         return Response(self.get_serializer(ticket).data)
 
     @action(detail=True, methods=['post'])
@@ -194,7 +209,7 @@ class TicketViewSet(RevisionMixin, viewsets.ModelViewSet):
         ticket = self.get_object()
         ticket.seen = True
         ticket.save(update_fields=['seen'])
-        bump_revision()
+        bump_revision(kind='ticket_seen', ticket=ticket)
         return Response(self.get_serializer(ticket).data)
 
 
@@ -203,9 +218,14 @@ class SaleViewSet(RevisionMixin, viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         sale = serializer.save()
+        # Baliq faqat chek chiqarilganda hisobga qo'shiladi. Oshpazga yuborish
+        # (ticket) paytida qo'shilmaydi — ikki marta hisoblanib ketmasligi uchun.
+        # Agar oshpazga yuborilmasdan to'g'ridan-to'g'ri yopilgan bo'lsa,
+        # baliq hali ro'yxatda qolgan bo'lishi mumkin — shu yerda ham o'chiramiz.
         consume_fish_list(sale.items)
+        count_fish_sold(sale.items)
         consume_stock(sale.items)
-        bump_revision()
+        bump_revision(kind='sale_new', table=sale.table_key)
 
     def get_queryset(self):
         queryset = Sale.objects.order_by('id')
@@ -241,25 +261,12 @@ class SaleViewSet(RevisionMixin, viewsets.ModelViewSet):
             )
             if table_key.isdigit():
                 Table.objects.filter(number=int(table_key)).update(is_busy=True)
-            app_state = AppState.get_state()
-            stock = dict(app_state.stock or {})
-            changed = False
-            for key in STOCK_KEYS:
-                try:
-                    qty = float((items or {}).get(key) or 0)
-                except (TypeError, ValueError):
-                    qty = 0
-                if qty > 0:
-                    try:
-                        current = float(stock.get(key) or 0)
-                    except (TypeError, ValueError):
-                        current = 0
-                    stock[key] = int(current + qty) if (current + qty) == int(current + qty) else current + qty
-                    changed = True
-            if changed:
-                app_state.stock = stock
-                app_state.save(update_fields=['stock'])
             sale.delete()
+        # Chek bekor qilingani uchun sotilganlar hisobi va qoldiq tiklanadi.
+        # Baliq qoldig'i ro'yxati oshpazga yuborilganda allaqachon kamaygan,
+        # shuning uchun uni qayta qo'shmaymiz.
+        restore_stock(items)
+        count_fish_sold(items, sign=-1)
         bump_revision()
         return Response({
             'table_state': {
@@ -288,7 +295,7 @@ class TableStateViewSet(RevisionMixin, viewsets.ModelViewSet):
         instance.delete()
         if table_key.isdigit():
             Table.objects.filter(number=int(table_key)).update(is_busy=False)
-        bump_revision()
+        bump_revision(kind='table_update', table=table_key)
 
 
 class SettingsAPIView(APIView):
@@ -321,8 +328,8 @@ class FishWeightAPIView(APIView):
             kg = round(float(request.data.get('kg')), 2)
         except (TypeError, ValueError):
             raise ValidationError({'kg': 'og‘irlik noto‘g‘ri'})
-        if kg <= 0:
-            raise ValidationError({'kg': 'og‘irlik musbat bo‘lishi kerak'})
+        if kg < 0:
+            raise ValidationError({'kg': 'og‘irlik manfiy bo‘lmasligi kerak'})
         with transaction.atomic():
             app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
             fish_list = list(app_state.fish_list or [])
@@ -341,11 +348,15 @@ class FishWeightAPIView(APIView):
             raise ValidationError({'id': 'id noto‘g‘ri'})
         with transaction.atomic():
             app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
-            fish_list = [
-                entry for entry in (app_state.fish_list or [])
+            fish_list = list(app_state.fish_list or [])
+            remaining = [
+                entry for entry in fish_list
                 if int((entry or {}).get('id') or 0) != fish_id
             ]
-            app_state.fish_list = fish_list
+            if len(remaining) == len(fish_list):
+                # Allaqachon boshqa ofitsiant/oshpaz tanlab bo'lgan og'irlik.
+                raise ValidationError({'id': 'Bu baliq allaqachon tanlangan'})
+            app_state.fish_list = remaining
             app_state.save(update_fields=['fish_list'])
         bump_revision()
         app_state.refresh_from_db()
@@ -471,7 +482,23 @@ class StateAPIView(APIView):
 
     def get(self, request):
         state = load_state_from_db()
-        return Response({'rev': state['_rev'], 'state': state})
+        rev = state.get('_rev', 0)
+        etag = f'"{rev}"'
+        if request.headers.get('If-None-Match') == etag:
+            return Response(status=status.HTTP_304_NOT_MODIFIED)
+        response = Response({'rev': rev, 'state': state})
+        response['ETag'] = etag
+        response['Cache-Control'] = 'no-cache'
+        return response
+
+
+class RevAPIView(APIView):
+    """Faqat revision raqami — tez-tez so'rash uchun juda yengil endpoint."""
+
+    def get(self, request):
+        row = AppState.objects.filter(pk=1).only('_rev').first()
+        rev = (row._rev if row else 0) or 0
+        return Response({'rev': rev, 'time': now_ms()})
 
 
 class LoginAPIView(APIView):
@@ -493,6 +520,64 @@ class LoginAPIView(APIView):
             return Response({'error': "Login yoki parol noto'g'ri"},
                             status=status.HTTP_401_UNAUTHORIZED)
         return Response({'role': role, 'name': user.get_full_name() or username})
+
+
+class PrintReceiptAPIView(APIView):
+    """Chekni brauzer dialogisiz, to'g'ridan-to'g'ri termoprinterga yuboradi."""
+
+    def post(self, request):
+        from .print_service import print_any
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        if payload.get('kind') == 'inventory':
+            valid = bool(payload.get('fish') or payload.get('other'))
+        elif payload.get('kind') == 'summary':
+            valid = bool(payload.get('rows'))
+        else:
+            valid = bool(payload.get('items'))
+        if not valid:
+            return Response({'error': "Chek ma'lumotlari yuborilmadi"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            result = print_any(payload)
+        except Exception as exc:
+            return Response({'error': str(exc)},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        # Serverda printer yo'q (telefon, boshqa shahar va h.k.) — chekni
+        # navbatga qo'yamiz. Printer ulangan kompyuter uni olib chop etadi.
+        if isinstance(result, dict) and result.get('fallback'):
+            job_id = print_enqueue(payload)
+            return Response({
+                'printed': True,
+                'queued': True,
+                'id': job_id,
+                'message': "Chek printerga yuborildi",
+            })
+
+        return Response(result)
+
+
+class PrintPendingAPIView(APIView):
+    """Printer kompyuteri navbatdagi cheklarni oladi."""
+
+    def get(self, request):
+        if request.headers.get('X-Print-Token', '') != PRINT_TOKEN:
+            return Response({'error': 'not authorized'},
+                            status=status.HTTP_403_FORBIDDEN)
+        return Response({'jobs': print_pending()})
+
+
+class PrintAckAPIView(APIView):
+    """Chop etilgan cheklarni navbatdan o'chiradi."""
+
+    def post(self, request):
+        if request.headers.get('X-Print-Token', '') != PRINT_TOKEN:
+            return Response({'error': 'not authorized'},
+                            status=status.HTTP_403_FORBIDDEN)
+        ids = request.data.get('ids') if isinstance(request.data, dict) else []
+        print_ack(ids)
+        return Response({'ok': True})
 
 
 class HealthAPIView(APIView):

@@ -21,8 +21,11 @@ from .state import (
     bump_revision,
     consume_fish_list,
     consume_stock,
+    count_fish_sold,
+    create_ticket_row,
     load_state_from_db,
     notify_subscribers,
+    restore_fish_list,
     save_state_to_db,
 )
 from .tasks import process_order_notification
@@ -335,14 +338,9 @@ def ticket_list(request):
         return _list_response(queryset, serializers.ticket_dict)
     data = _payload(request)
     fields, ticket_id = serializers.ticket_create_fields(data)
-    with transaction.atomic():
-        ticket = Ticket.objects.create(id=ticket_id, **fields)
-        app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
-        if ticket_id >= (app_state.seq or 1):
-            app_state.seq = ticket_id + 1
-            app_state.save(update_fields=['seq'])
-        consume_fish_list(ticket.items)
-    bump_revision()
+    ticket = create_ticket_row(fields, ticket_id)
+    consume_fish_list(ticket.items)
+    bump_revision(kind='ticket_new', ticket=ticket)
     try:
         process_order_notification.delay(ticket.id)
     except Exception:
@@ -358,8 +356,11 @@ def ticket_detail(request, pk):
     if request.method == 'GET':
         return _json({'ticket': serializers.ticket_dict(ticket)})
     if request.method == 'DELETE':
+        table_key = ticket.table_key
+        items = dict(ticket.items or {})
         ticket.delete()
-        bump_revision()
+        restore_fish_list(items)
+        bump_revision(kind='ticket_delete', table=table_key)
         return _json({'deleted': True, 'id': pk})
     data = _payload(request)
     for key, value in serializers.ticket_fields(data, partial=request.method == 'PATCH').items():
@@ -369,31 +370,31 @@ def ticket_detail(request, pk):
     return _json({'ticket': serializers.ticket_dict(ticket)})
 
 
-def _ticket_action(pk, **changes):
+def _ticket_action(pk, kind='', **changes):
     ticket = _get(Ticket, pk)
     if ticket is None:
         return _not_found()
     for key, value in changes.items():
         setattr(ticket, key, value)
     ticket.save()
-    bump_revision()
+    bump_revision(kind=kind, ticket=ticket)
     return _json({'ticket': serializers.ticket_dict(ticket)})
 
 
 @api_view(['POST'])
 def ticket_accept(request, pk):
-    return _ticket_action(pk, acc=True)
+    return _ticket_action(pk, kind='ticket_accept', acc=True)
 
 
 @api_view(['POST'])
 def ticket_ready(request, pk):
     now = int(timezone.now().timestamp() * 1000)
-    return _ticket_action(pk, done=True, done_at=now, seen=False)
+    return _ticket_action(pk, kind='ticket_ready', done=True, done_at=now, seen=False)
 
 
 @api_view(['POST'])
 def ticket_seen(request, pk):
-    return _ticket_action(pk, seen=True)
+    return _ticket_action(pk, kind='ticket_seen', seen=True)
 
 
 def _period_start(period):
@@ -452,13 +453,17 @@ def sale_list(request):
     table_key = fields['table_key']
     with transaction.atomic():
         sale = Sale.objects.create(id=sale_id, **fields)
+        # Sotilganlar faqat chek chiqarilganda hisoblanadi.
+        # Oshpazga yuborilmasdan to'g'ridan-to'g'ri yopilgan bo'lsa, baliq
+        # ro'yxatda qolib ketmasligi uchun bu yerda ham o'chiramiz.
         consume_fish_list(fields.get('items'))
+        count_fish_sold(fields.get('items'))
         consume_stock(fields.get('items'))
         if clear_table:
             TableState.objects.filter(table_key=table_key).delete()
             if table_key.isdigit():
                 Table.objects.filter(number=int(table_key)).update(is_busy=False)
-    bump_revision()
+    bump_revision(kind='sale_new', table=table_key)
     return _json({'sale': serializers.sale_dict(sale)}, 201)
 
 
@@ -484,7 +489,7 @@ def table_state_list(request):
         table_key=fields.pop('table_key'),
         defaults=fields,
     )
-    bump_revision()
+    bump_revision(kind='table_update', table=table_state.table_key)
     return _json({'table_state': serializers.table_state_dict(table_state)}, 201)
 
 
@@ -501,7 +506,7 @@ def table_state_detail(request, table_key):
             return _not_found()
         if str(table_key).isdigit():
             Table.objects.filter(number=int(table_key)).update(is_busy=False)
-        bump_revision()
+        bump_revision(kind='table_update', table=table_key)
         return _json({'deleted': True, 'table_key': table_key})
     data = _payload(request)
     if 'table_key' not in data and 'table' not in data:
@@ -511,7 +516,7 @@ def table_state_detail(request, table_key):
     if provided_key != table_key:
         raise ValueError('table_key does not match')
     table_state, _ = TableState.objects.update_or_create(table_key=table_key, defaults=fields)
-    bump_revision()
+    bump_revision(kind='table_update', table=table_key)
     return _json({'table_state': serializers.table_state_dict(table_state)})
 
 
@@ -703,7 +708,7 @@ def api_state(request):
         except Exception:
             pass
 
-    notify_subscribers()
+    notify_subscribers(rev=new_rev)
     state['_rev'] = new_rev
     return _json({'rev': new_rev, 'state': state})
 

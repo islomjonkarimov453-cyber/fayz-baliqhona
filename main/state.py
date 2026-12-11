@@ -2,10 +2,12 @@ import json
 import queue
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
 from .models import AppState, Sale, TableState, Ticket
+from .realtime import publish as publish_realtime
 
 DEFAULT_PRICES = {
     'sazan': 80000,
@@ -35,7 +37,10 @@ DEFAULT_COSTS = {
 
 FISH_KEYS = ('sazan', 'oq', 'buxarski', 'ilonbosh', 'amur')
 OTHER_KEYS = ('non', 'sous', 'fanta', 'cola', 'tabaka')
-STOCK_KEYS = ('tabaka',)
+# Faqat qoldig'i saqlanadigan mahsulotlar. Non ham tabaka kabi donalab kuzatiladi.
+STOCK_KEYS = ('non', 'tabaka')
+# Inventar hisobida kuzatiladigan barcha mahsulotlar.
+INVENTORY_KEYS = FISH_KEYS + OTHER_KEYS
 SALE_RETENTION_DAYS = 10
 
 PRODUCT_LABELS = {
@@ -52,6 +57,18 @@ PRODUCT_LABELS = {
 }
 
 EVENT_SUBSCRIBERS = []
+
+# In-process holat keshi. Har bir so'rovda butun bazani qayta o'qish o'rniga
+# `_rev` o'zgarmagan bo'lsa, avvalgi surat qaytariladi.
+_STATE_CACHE = {'rev': None, 'date': None, 'state': None}
+
+
+def clear_state_cache():
+    _STATE_CACHE.update({'rev': None, 'date': None, 'state': None})
+
+
+def _state_cache_enabled():
+    return bool(getattr(settings, 'STATE_CACHE_ENABLED', True))
 
 
 class EventSubscriber:
@@ -112,11 +129,88 @@ def close_current_day():
     app_state.closed_dates = closed
     app_state.save(update_fields=['closed_dates'])
     prune_old_sales()
+    # Kun yopilganda sotilganlar hisobi yangi kunga o'tadi: eski cheklar
+    # o'chib ketgan taqdirda ham inventar raqamlari to'g'ri turadi.
+    roll_inventory_day(force=True)
     return closed
 
 
-def load_state_from_db():
+def _blank_sold():
+    return {key: 0 for key in INVENTORY_KEYS}
+
+
+def normalize_inventory(raw, date=None):
+    """Eski/buzilgan ma'lumotlarni ham to'g'ri shaklga keltiradi."""
+    raw = raw if isinstance(raw, dict) else {}
+    sold_raw = raw.get('sold') if isinstance(raw.get('sold'), dict) else {}
+    sold = _blank_sold()
+    for key, value in sold_raw.items():
+        if key not in sold:
+            continue
+        try:
+            number = round(max(0.0, float(value or 0)), 2)
+        except (TypeError, ValueError):
+            number = 0
+        sold[key] = number
+    return {'date': date or today_local_iso(), 'sold': sold}
+
+
+def get_inventory(app_state=None, reset=False):
+    """Kunlik inventarni oladi; kutilmagan kun o'zgarganda o'zi yangilanadi."""
+    app_state = app_state or AppState.get_state()
+    today = today_local_iso()
+    raw = app_state.inventory
+    date = raw.get('date') if isinstance(raw, dict) else None
+    data = normalize_inventory({} if reset or date != today else raw, today)
+    if data != raw:
+        app_state.inventory = data
+        app_state.save(update_fields=['inventory'])
+    return data
+
+
+def roll_inventory_day(force=False):
+    """Yangi kun boshlanishi: sotilganlar nolga tushadi, qoldiq saqlanadi."""
+    return get_inventory(reset=force)
+
+
+def _change_inventory(changes):
+    """Sotilgan hisobini atomik tarzda o'zgartiradi."""
+    changes = {key: round(float(value), 2) for key, value in (changes or {}).items()
+               if key in INVENTORY_KEYS}
+    if not changes:
+        return False
+    changed = False
+    with transaction.atomic():
+        app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
+        data = get_inventory(app_state)
+        sold = data['sold']
+        for key, delta in changes.items():
+            current = sold.get(key, 0)
+            updated = round(max(0.0, current + delta), 2)
+            if updated != current:
+                sold[key] = updated
+                changed = True
+        if changed:
+            app_state.inventory = data
+            app_state.save(update_fields=['inventory'])
+    # Revisionni chaqiruvchi oshiradi (ikki marta oshib ketmasligi uchun).
+    return changed
+
+
+def load_state_from_db(use_cache=True):
     app_state = AppState.get_state()
+    today = today_local_iso()
+
+    if use_cache and _state_cache_enabled():
+        cached = _STATE_CACHE.get('state')
+        if (
+            cached is not None
+            and _STATE_CACHE.get('rev') == app_state._rev
+            and _STATE_CACHE.get('date') == today
+        ):
+            return cached
+
+    inventory = get_inventory(app_state)
 
     prices = {**DEFAULT_PRICES, **(app_state.prices or {})}
     if prices != (app_state.prices or {}):
@@ -139,7 +233,7 @@ def load_state_from_db():
     tickets = [ticket.to_dict() for ticket in Ticket.objects.order_by('id')]
     sales = [sale.to_dict() for sale in Sale.objects.order_by('id')]
 
-    return {
+    state = {
         'prices': app_state.prices,
         'tables': tables,
         'tickets': tickets,
@@ -149,11 +243,18 @@ def load_state_from_db():
         'service': app_state.service,
         'fishList': app_state.fish_list or [],
         'stock': app_state.stock or {},
+        'inventory': inventory,
         'costs': app_state.costs,
         'closedDates': app_state.closed_dates or [],
         'retentionDays': SALE_RETENTION_DAYS,
         '_rev': app_state._rev,
     }
+    _STATE_CACHE.update({
+        'rev': app_state._rev,
+        'date': today,
+        'state': state,
+    })
+    return state
 
 
 def save_state_to_db(state, app_state, rev):
@@ -226,21 +327,67 @@ def save_state_to_db(state, app_state, rev):
     Sale.objects.exclude(id__in=keep_sales).delete()
 
 
+def fish_details(items):
+    """Baliq tafsilotlari: avval _fish, keyin eski formatdagi kg miqdorlari."""
+    if not isinstance(items, dict):
+        return []
+    details = []
+    covered = {}
+    raw = items.get('_fish')
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict) or entry.get('key') not in FISH_KEYS:
+                continue
+            try:
+                kg = round(float(entry.get('kg') or 0), 2)
+            except (TypeError, ValueError):
+                continue
+            if kg <= 0:
+                continue
+            # `taken` — baliq og'irlik ro'yxatidan tanlash paytida allaqachon
+            # olingan (consume_fish_list uni yana o'chirmasligi kerak).
+            details.append({
+                'key': entry['key'],
+                'kg': kg,
+                'taken': bool(entry.get('taken') or entry.get('reserved')),
+            })
+            covered[entry['key']] = round(covered.get(entry['key'], 0) + kg, 2)
+    # Eski cheklarda _fish bo'lmasligi mumkin — kg miqdoridan hisoblaymiz.
+    for key in FISH_KEYS:
+        try:
+            qty = round(float(items.get(key) or 0), 2)
+        except (TypeError, ValueError):
+            continue
+        rest = round(qty - covered.get(key, 0), 2)
+        if rest > 0.001:
+            details.append({'key': key, 'kg': rest, 'legacy': True})
+    return details
+
+
+def _fish_sold_changes(details, sign=1):
+    changes = {}
+    for detail in details:
+        key, kg = detail['key'], detail['kg']
+        changes[key] = round(changes.get(key, 0) + sign * kg, 2)
+    return changes
+
+
 def consume_fish_list(items):
-    """Ticket items ichidagi _fish tafsilotlariga ko'ra AppState.fish_list'dan mos elementlarni o'chiradi."""
-    details = (items or {}).get('_fish')
-    if not isinstance(details, list) or not details:
+    """Baliq oshpazga yuborilganda qoldiq ro'yxatidan o'chiradi.
+
+    Faqat chek chiqarilganda hisobga qo'shish kerak, shuning uchun bu yerda
+    sotilganlar hisobi o'zgartirilmaydi (aks holda baliq o'z-o'zidan qo'shiladi).
+    """
+    details = fish_details(items)
+    if not details:
         return False
     app_state = AppState.get_state()
     fish_list = list(app_state.fish_list or [])
     changed = False
     for detail in details:
-        if not isinstance(detail, dict):
-            continue
-        key = detail.get('key')
-        try:
-            kg = float(detail.get('kg') or 0)
-        except (TypeError, ValueError):
+        # Tanlash paytida og'irlik ro'yxatidan allaqachon o'chirilgan baliqni
+        # ikkinchi marta o'chirmaymiz (aks holda bir buyurtmaga ikki baliq ketadi).
+        if detail.get('taken'):
             continue
         for index, entry in enumerate(fish_list):
             entry = entry or {}
@@ -248,62 +395,159 @@ def consume_fish_list(items):
                 entry_kg = float(entry.get('kg') or 0)
             except (TypeError, ValueError):
                 continue
-            if entry.get('key') == key and abs(entry_kg - kg) < 0.001:
+            if entry.get('key') == detail['key'] and abs(entry_kg - detail['kg']) < 0.001:
                 fish_list.pop(index)
                 changed = True
                 break
     if changed:
         app_state.fish_list = fish_list
         app_state.save(update_fields=['fish_list'])
-        bump_revision()
     return changed
+
+
+def restore_fish_list(items):
+    """Ticket o'chirilganda baliqni qoldiq ro'yxatiga qaytaradi."""
+    details = fish_details(items)
+    if not details:
+        return False
+    app_state = AppState.get_state()
+    fish_list = list(app_state.fish_list or [])
+    now = int(timezone.now().timestamp() * 1000)
+    for index, detail in enumerate(details):
+        fish_list.append({'id': now + index, 'key': detail['key'], 'kg': detail['kg']})
+    app_state.fish_list = fish_list
+    app_state.save(update_fields=['fish_list'])
+    return True
+
+
+def count_fish_sold(items, sign=1):
+    """Baliqni faqat chek chiqarilganda sotilganlar hisobiga qo'shadi.
+
+    Chek qayta ochilsa (sign=-1) hisobdan ayiradi. Baliq qoldig'i ro'yxati
+    oshpazga yuborilganda allaqachon kamaytirilgan, shu sabab bu yerda
+    faqat kunlik sotilganlar hisobi yangilanadi.
+    """
+    return _change_inventory(_fish_sold_changes(fish_details(items), sign=sign))
 
 
 def consume_stock(items):
-    """Sotuv items ichidagi qoldiq bilan kuzatiladigan mahsulotlar (tabaka) sonini kamaytiradi."""
-    if not isinstance(items, dict):
-        return False
+    """Non/tabaka qoldig'ini kamaytiradi va kunlik sotilgan hisobini yuritadi."""
     sold = {}
-    for key in STOCK_KEYS:
+    for key in OTHER_KEYS:
         try:
-            qty = float(items.get(key) or 0)
+            qty = float((items or {}).get(key) or 0)
         except (TypeError, ValueError):
             qty = 0
         if qty > 0:
-            sold[key] = qty
+            sold[key] = round(qty, 2)
     if not sold:
         return False
-    app_state = AppState.get_state()
-    stock = dict(app_state.stock or {})
-    changed = False
-    for key, qty in sold.items():
-        try:
-            current = float(stock.get(key) or 0)
-        except (TypeError, ValueError):
-            current = 0
-        remaining = max(0.0, current - qty)
-        if remaining != current:
-            stock[key] = int(remaining) if remaining == int(remaining) else remaining
-            changed = True
-    if changed:
+    with transaction.atomic():
+        app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
+        stock = dict(app_state.stock or {})
+        data = get_inventory(app_state)
+        for key, qty in sold.items():
+            data['sold'][key] = round(data['sold'].get(key, 0) + qty, 2)
+            if key in STOCK_KEYS:
+                try:
+                    current = float(stock.get(key) or 0)
+                except (TypeError, ValueError):
+                    current = 0
+                remaining = max(0.0, current - qty)
+                stock[key] = int(remaining) if remaining == int(remaining) else remaining
         app_state.stock = stock
-        app_state.save(update_fields=['stock'])
-        bump_revision()
-    return changed
+        app_state.inventory = data
+        app_state.save(update_fields=['stock', 'inventory'])
+    return True
 
 
-def bump_revision():
+def restore_stock(items):
+    """Chek qayta ochilganda qoldiq va sotilgan hisobini tiklaydi."""
+    sold = {}
+    for key in OTHER_KEYS:
+        try:
+            qty = float((items or {}).get(key) or 0)
+        except (TypeError, ValueError):
+            qty = 0
+        if qty > 0:
+            sold[key] = round(qty, 2)
+    if not sold:
+        return False
+    with transaction.atomic():
+        app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
+        stock = dict(app_state.stock or {})
+        data = get_inventory(app_state)
+        for key, qty in sold.items():
+            data['sold'][key] = round(max(0.0, data['sold'].get(key, 0) - qty), 2)
+            if key in STOCK_KEYS:
+                try:
+                    current = float(stock.get(key) or 0)
+                except (TypeError, ValueError):
+                    current = 0
+                restored = round(current + qty, 2)
+                stock[key] = int(restored) if restored == int(restored) else restored
+        app_state.stock = stock
+        app_state.inventory = data
+        app_state.save(update_fields=['stock', 'inventory'])
+    return True
+
+
+def create_ticket_row(fields, ticket_id=0):
+    """Ticketni atomik yaratadi.
+
+    Bir nechta ofitsiant bir vaqtda yuborsa ham ID to'qnashmaydi: ID
+    `AppState.seq` va mavjud eng katta ID asosida, tranzaksiya ichida
+    tanlanadi. Band bo'lsa keyingi bo'sh raqamga o'tadi.
+    """
+    fields = dict(fields or {})
+    fields.pop('id', None)
+    with transaction.atomic():
+        app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
+        ticket_id = as_int(ticket_id, 0)
+        if ticket_id <= 0:
+            last_ticket = Ticket.objects.order_by('-id').first()
+            ticket_id = max(
+                app_state.seq or 1,
+                (last_ticket.id if last_ticket else 0) + 1,
+            )
+        while Ticket.objects.filter(pk=ticket_id).exists():
+            ticket_id += 1
+        ticket = Ticket.objects.create(id=ticket_id, **fields)
+        if ticket_id >= (app_state.seq or 1):
+            app_state.seq = ticket_id + 1
+            app_state.save(update_fields=['seq'])
+    return ticket
+
+
+def bump_revision(kind='', ticket=None, table=''):
     with transaction.atomic():
         app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
         app_state._rev = (app_state._rev or 0) + 1
         if not app_state.prices:
             app_state.prices = dict(DEFAULT_PRICES)
         app_state.save()
-    notify_subscribers()
-    return app_state._rev
+        rev = app_state._rev
+    notify_subscribers(
+        rev=rev,
+        kind=kind,
+        ticket_id=getattr(ticket, 'id', None),
+        table=table or getattr(ticket, 'table_key', '') or '',
+    )
+    return rev
 
 
-def notify_subscribers():
+def notify_subscribers(rev=None, kind='', ticket_id=None, table=''):
+    """Go real-time serverga xabar beradi; Django SSE obunachilari bo'lsa,
+    ularga ham to'liq surat yuboradi.
+
+    Muhim: avval har bir yozishda butun holat yig'ilardi. Endi obunachi
+    bo'lmasa bu og'ir ish bajarilmaydi — faqat yengil rev xabari ketadi.
+    """
+    if rev is None:
+        rev = get_rev()
+    publish_realtime(rev, kind=kind, ticket_id=ticket_id, table=table)
+    if not EVENT_SUBSCRIBERS:
+        return
     state = load_state_from_db()
     payload = json.dumps({'rev': state['_rev'], 'state': state})
     for subscriber in EVENT_SUBSCRIBERS[:]:

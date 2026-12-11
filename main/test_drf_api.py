@@ -228,8 +228,100 @@ class DrfApiTests(TestCase):
         response = self.client.get('/api/v1/health/')
         self.assertEqual(response.json()['status'], 'ok')
 
-        self.client.post('/api/v1/categories/', {'name': 'Baliq'}, format='json')
+        response = self.client.post('/api/v1/categories/', {'name': 'Baliq'}, format='json')
+        self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(AppState.get_state()._rev, 1)
+
+    def _fill_stock(self):
+        app_state = AppState.get_state()
+        app_state.fish_list = [
+            {'id': 1, 'key': 'sazan', 'kg': 1.5},
+            {'id': 2, 'key': 'sazan', 'kg': 1.5},
+        ]
+        app_state.stock = {'non': 5, 'tabaka': 2}
+        app_state.save(update_fields=['fish_list', 'stock'])
+
+    def _state(self):
+        return self.client.get('/api/v1/state/').json()['state']
+
+    def test_inventory_counts_fish_once_and_tracks_non(self):
+        self._fill_stock()
+        items = {
+            'sazan': 1.5,
+            'non': 2,
+            'tabaka': 1,
+            '_fish': [{'key': 'sazan', 'kg': 1.5, 'onion': 'sovussiz', 'cut': 'butun'}],
+        }
+        response = self.client.post(
+            '/api/v1/tickets/', {'table': '1', 'items': items}, format='json'
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+
+        state = self._state()
+        self.assertEqual(len(state['fishList']), 1)
+        # Oshpazga yuborish hisobga qo'shilmaydi — faqat chek chiqarilsa qo'shiladi.
+        self.assertEqual(state['inventory']['sold']['sazan'], 0)
+        self.assertEqual(state['inventory']['sold']['non'], 0)
+
+        response = self.client.post(
+            '/api/v1/sales/', {'table': '1', 'items': items, 'pct': 10}, format='json'
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+
+        state = self._state()
+        # Baliq bir marta, chek chiqarilganda hisoblangan.
+        self.assertEqual(state['inventory']['sold']['sazan'], 1.5)
+        self.assertEqual(len(state['fishList']), 1)
+        self.assertEqual(state['inventory']['sold']['non'], 2)
+        self.assertEqual(state['inventory']['sold']['tabaka'], 1)
+        self.assertEqual(state['stock']['non'], 3)
+        self.assertEqual(state['stock']['tabaka'], 1)
+
+    def test_inventory_updates_on_close_day_and_keeps_numbers_after_prune(self):
+        self._fill_stock()
+        items = {'sazan': 1.5, 'non': 2, '_fish': [{'key': 'sazan', 'kg': 1.5}]}
+        self.client.post('/api/v1/tickets/', {'table': '1', 'items': items}, format='json')
+        self.client.post('/api/v1/sales/', {'table': '1', 'items': items}, format='json')
+
+        response = self.client.post('/api/v1/settings/close-day/', {}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        state = self._state()
+        self.assertEqual(state['inventory']['sold']['sazan'], 0)
+        self.assertEqual(state['inventory']['sold']['non'], 0)
+        self.assertEqual(len(state['fishList']), 1)
+        self.assertEqual(state['stock']['non'], 3)
+
+        # Eski chek o'chib ketganda ham hisob o'zgarmasligi kerak.
+        from django.utils import timezone
+        from datetime import timedelta
+
+        Sale.objects.create(
+            id=999,
+            time=int((timezone.now() - timedelta(days=30)).timestamp() * 1000),
+            table_key='1', items={'sazan': 7}, sub=1, pct=0, fee=0, total=1, prices={},
+        )
+        state = self._state()
+        self.assertFalse(Sale.objects.filter(id=999).exists())
+        self.assertEqual(state['inventory']['sold']['sazan'], 0)
+        self.assertEqual(len(state['fishList']), 1)
+
+    def test_reopen_restores_stock_and_fish(self):
+        self._fill_stock()
+        items = {'sazan': 1.5, 'tabaka': 1, '_fish': [{'key': 'sazan', 'kg': 1.5}]}
+        self.client.post('/api/v1/tickets/', {'table': '1', 'items': items}, format='json')
+        sale = self.client.post(
+            '/api/v1/sales/', {'table': '1', 'items': items}, format='json'
+        ).json()
+
+        response = self.client.post(f"/api/v1/sales/{sale['id']}/reopen/", {}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        state = self._state()
+        self.assertEqual(state['inventory']['sold']['sazan'], 0)
+        self.assertEqual(state['inventory']['sold']['tabaka'], 0)
+        # Baliq oshpazga yuborilganda ro'yxatdan o'chirilgan; chek qayta
+        # ochilsa ham u qayta qo'shilmaydi (faqat sotilgan hisobi ayiriladi).
+        self.assertEqual(len(state['fishList']), 1)
+        self.assertEqual(state['stock']['tabaka'], 2)
 
     def test_validation_errors_return_400(self):
         response = self.client.post('/api/v1/categories/', {}, format='json')

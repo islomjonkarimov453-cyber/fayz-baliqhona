@@ -21,6 +21,10 @@ urlpatterns = [
     path('stats/fish/', drf_views.StatsFishAPIView.as_view(), name='v1_stats_fish'),
     path('stats/other/', drf_views.StatsOtherAPIView.as_view(), name='v1_stats_other'),
     path('state/', drf_views.StateAPIView.as_view(), name='v1_state'),
+    path('rev/', drf_views.RevAPIView.as_view(), name='v1_rev'),
     path('login/', drf_views.LoginAPIView.as_view(), name='v1_login'),
     path('health/', drf_views.HealthAPIView.as_view(), name='v1_health'),
+    path('print/receipt/', drf_views.PrintReceiptAPIView.as_view(), name='v1_print_receipt'),
+    path('print/pending/', drf_views.PrintPendingAPIView.as_view(), name='v1_print_pending'),
+    path('print/ack/', drf_views.PrintAckAPIView.as_view(), name='v1_print_ack'),
 ] + router.urls

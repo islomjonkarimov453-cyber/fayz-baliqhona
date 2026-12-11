@@ -248,11 +248,10 @@ def ticket_create_fields(data):
     if not isinstance(items, dict):
         raise ValueError('items must be an object')
 
-    app_state = AppState.get_state()
-    last_ticket = Ticket.objects.order_by('-id').first()
-    next_id = max(app_state.seq or 1, (last_ticket.id if last_ticket else 0) + 1)
-    ticket_id = as_int(data.get('id'), 0) or next_id
-    if ticket_id <= 0:
+    # ID berilmagan bo'lsa 0 qaytaramiz — `create_ticket_row` uni atomik
+    # tarzda, tranzaksiya ichida tanlaydi (bir vaqtda yuborishda to'qnashmasin).
+    ticket_id = as_int(data.get('id'), 0)
+    if ticket_id < 0:
         raise ValueError('id is invalid')
 
     now = int(timezone.now().timestamp() * 1000)

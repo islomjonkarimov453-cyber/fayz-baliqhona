@@ -10,8 +10,9 @@ import 'models.dart';
 
 /// Ilovaning yagona holat do'koni.
 ///
-/// Har 2 sekundda `/api/v1/state/` dan yangilanadi (veb-versiyadagi kabi)
-/// va barcha ekranlarga `ChangeNotifier` orqali xabar beradi.
+/// Har 1 sekundda yengil `/api/v1/rev/` tekshiriladi; revision o'zgargan
+/// taqdirdagina to'liq `/api/v1/state/` olinadi. Shu tufayli ofitsiant va
+/// oshpaz o'rtasidagi yangilanish tez va tarmoqqa yengil bo'ladi.
 class AppStore extends ChangeNotifier {
   AppStore({ApiClient? api}) : _api = api ?? ApiClient();
 
@@ -28,6 +29,8 @@ class AppStore extends ChangeNotifier {
   String? lastError;
 
   Timer? _timer;
+  int _rev = 0;
+  bool _checking = false;
 
   String get baseUrl => _api.baseUrl;
 
@@ -53,8 +56,11 @@ class AppStore extends ChangeNotifier {
       _api.baseUrl = defaultBaseUrl();
     }
     await refresh();
-    _timer = Timer.periodic(const Duration(seconds: 2), (_) {
-      refresh(silent: true);
+    // Avval faqat yengil `/rev/` so'raladi; revision o'zgarsa to'liq holat
+    // olinadi. Bu 2 sekundlik og'ir polling o'rniga ~1 sekundlik tezkor
+    // tekshiruv beradi.
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      checkRev(silent: true);
     });
   }
 
@@ -147,6 +153,24 @@ class AppStore extends ChangeNotifier {
     }
   }
 
+  /// Faqat revision raqamini tekshiradi (juda yengil so'rov).
+  Future<void> checkRev({bool silent = false}) async {
+    if (mutating || _checking) return;
+    _checking = true;
+    try {
+      final data = await _api.get('/rev/');
+      online = true;
+      if (data is Map && asInt(data['rev']) != _rev) {
+        await refresh(silent: silent);
+      }
+    } catch (error) {
+      online = false;
+      if (!silent) lastError = error.toString();
+    } finally {
+      _checking = false;
+    }
+  }
+
   void _apply(dynamic data) {
     if (data is! Map) return;
     final payload = Map<String, dynamic>.from(data);
@@ -155,6 +179,7 @@ class AppStore extends ChangeNotifier {
 
     final next = AppSnapshot.fromJson(Map<String, dynamic>.from(rawState));
     snapshot = next;
+    _rev = asInt(payload['rev'] ?? rawState['_rev'], _rev);
   }
 
   /// O'zgartirish amali: bajarib, so'ng holatni darhol yangilaydi.

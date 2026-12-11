@@ -15,7 +15,7 @@ from .models import (
     TableState,
     Ticket,
 )
-from .state import DEFAULT_PRICES
+from .state import DEFAULT_PRICES, create_ticket_row
 
 
 def now_ms():
@@ -210,20 +210,8 @@ class TicketSerializer(serializers.ModelSerializer):
         validated_data['done_at'] = done_at or None
         if not validated_data.get('time'):
             validated_data['time'] = now_ms()
-        if not validated_data.get('id'):
-            app_state = AppState.get_state()
-            last_ticket = Ticket.objects.order_by('-id').first()
-            validated_data['id'] = max(
-                app_state.seq or 1,
-                (last_ticket.id if last_ticket else 0) + 1,
-            )
-        with transaction.atomic():
-            ticket = Ticket.objects.create(**validated_data)
-            app_state, _ = AppState.objects.select_for_update().get_or_create(pk=1)
-            if ticket.id >= (app_state.seq or 1):
-                app_state.seq = ticket.id + 1
-                app_state.save(update_fields=['seq'])
-        return ticket
+        ticket_id = validated_data.pop('id', 0) or 0
+        return create_ticket_row(validated_data, ticket_id)
 
 
 class SaleSerializer(serializers.ModelSerializer):
@@ -331,12 +319,13 @@ class AppStateSerializer(serializers.ModelSerializer):
     seqS = serializers.IntegerField(source='seq_s', required=False, min_value=0)
     fishList = serializers.JSONField(source='fish_list', required=False)
     stock = serializers.JSONField(required=False)
+    inventory = serializers.JSONField(read_only=True)
     costs = serializers.JSONField(required=False)
     closedDates = serializers.JSONField(source='closed_dates', required=False)
 
     class Meta:
         model = AppState
-        fields = ['prices', 'service', 'seq', 'seqS', 'fishList', 'stock', 'costs', 'closedDates']
+        fields = ['prices', 'service', 'seq', 'seqS', 'fishList', 'stock', 'inventory', 'costs', 'closedDates']
         extra_kwargs = {
             'prices': {'required': False},
             'service': {'required': False},
@@ -378,10 +367,14 @@ class AppStateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('stock must be an object')
         result = {}
         for key, raw in value.items():
-            try:
-                number = float(raw)
-            except (TypeError, ValueError):
-                raise serializers.ValidationError(f'{key} is invalid')
+            # Bo'sh maydon ham 0 deb qabul qilinadi — "hech nimasiz" qo'shishga ruxsat.
+            if raw is None or raw == '':
+                number = 0.0
+            else:
+                try:
+                    number = float(raw)
+                except (TypeError, ValueError):
+                    raise serializers.ValidationError(f'{key} is invalid')
             if number < 0:
                 raise serializers.ValidationError(f'{key} must be zero or positive')
             result[key] = int(number) if number.is_integer() else number
@@ -417,5 +410,11 @@ class AppStateSerializer(serializers.ModelSerializer):
             validated_data['costs'] = {
                 **(instance.costs or {}),
                 **validated_data['costs'],
+            }
+        # Non va tabaka alohida saqlanadi — birini o'zgartirganda ikkinchisi yo'qolmasin.
+        if 'stock' in validated_data:
+            validated_data['stock'] = {
+                **(instance.stock or {}),
+                **validated_data['stock'],
             }
         return super().update(instance, validated_data)

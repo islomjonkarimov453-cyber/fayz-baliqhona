@@ -1,11 +1,15 @@
 
 import os
+import sys
 from pathlib import Path
 
 try:
     import dj_database_url
 except ImportError:  # paket o'rnatilmagan bo'lsa — faqat SQLite
     dj_database_url = None
+
+# Testlarda in-process kesh ishlatilmaydi (har bir test rollback bo'ladi).
+TESTING = 'test' in sys.argv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -189,6 +193,20 @@ CACHES = {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
     }
 }
+
+# Tez real-time xabarlar uchun Go server (ixtiyoriy).
+# Go server ishlamasa ham Django o'zi polling/SSE bilan ishlayveradi.
+REALTIME_URL = os.environ.get('REALTIME_URL', 'http://127.0.0.1:8787')
+REALTIME_TOKEN = os.environ.get(
+    'REALTIME_TOKEN', 'fayz-realtime-local-token'
+)
+if TESTING:
+    REALTIME_URL = ''
+# Holat suratini jarayon ichida keshlash (revision o'zgarmasa DB qayta o'qilmaydi).
+STATE_CACHE_ENABLED = not TESTING
+
+# SQLite bir vaqtda ko'p o'qish/yozish uchun (apps.py'da PRAGMA qo'llanadi).
+SQLITE_WAL = os.environ.get('SQLITE_WAL', '1') == '1'
 
 # Celery ixtiyoriy. Redis/Celery worker ishlamasa ham sayt ishlashi uchun
 # tasklar so'rov ichida (eager) bajariladi va broker talab qilinmaydi.

@@ -12,13 +12,19 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const kg=n=>(Math.round(n*100)/100).toString();
 const r2=n=>Math.round(n*100)/100;
 const FISH_SET=new Set(FISH);
-function normFish(x){return {key:x.key,kg:r2(+x.kg||0),onion:x.onion==='sovusli'?'sovusli':'sovussiz',cut:x.cut==='kusok'?'kusok':'butun'}}
+function normFish(x){const o={key:x.key,kg:r2(+x.kg||0),onion:x.onion==='sovusli'?'sovusli':'sovussiz',cut:x.cut==='kusok'?'kusok':'butun'};if(x.taken||x.reserved)o.taken=true;if(x.id!=null)o.id=x.id;return o}
 function fishFromItems(items){const src=items||{};const det=((src._fish)||[]).filter(x=>x&&FISH_SET.has(x.key)&&(+x.kg>0)).map(normFish);const covered={};det.forEach(d=>covered[d.key]=r2((covered[d.key]||0)+d.kg));const out=det.slice();FISH.forEach(k=>{const qty=r2(src[k]||0);const rem=r2(qty-(covered[k]||0));if(rem>0.001)out.push({key:k,kg:rem,onion:'sovussiz',cut:'butun',legacy:true})});return out}
 function fishQtyMap(list){const m={};(list||[]).forEach(d=>{if(d&&d.kg>0)m[d.key]=r2((m[d.key]||0)+d.kg)});return m}
-function buildItems(base,draftItems,fish){const items={...(base||{})};delete items._fish;ITEMS.forEach(([k])=>{if(FISH_SET.has(k))return;const v=draftItems[k]||0;if(v!==0){const nv=r2((items[k]||0)+v);if(nv>0)items[k]=nv;else delete items[k]}});const fq=fishQtyMap(fish);FISH.forEach(k=>{if(fq[k]>0)items[k]=fq[k];else delete items[k]});if(fish&&fish.length)items._fish=fish.map(d=>({key:d.key,kg:d.kg,onion:d.onion,cut:d.cut}));return items}
+function buildItems(base,draftItems,fish){const items={...(base||{})};delete items._fish;ITEMS.forEach(([k])=>{if(FISH_SET.has(k))return;const v=draftItems[k]||0;if(v!==0){const nv=r2((items[k]||0)+v);if(nv>0)items[k]=nv;else delete items[k]}});const fq=fishQtyMap(fish);FISH.forEach(k=>{if(fq[k]>0)items[k]=fq[k];else delete items[k]});if(fish&&fish.length)items._fish=fish.map(d=>{const o={key:d.key,kg:d.kg,onion:d.onion,cut:d.cut};if(d.taken)o.taken=true;return o});return items}
 /* Oshpazga yuboriladigan ticket: baliq miqdorlari + tabaka soni + baliq tafsilotlari */
-function ticketItems(items,fish){const ti=fishQtyMap(fish);const tabaka=r2((items||{}).tabaka||0);if(tabaka>0)ti.tabaka=tabaka;if(fish&&fish.length)ti._fish=fish.map(d=>({key:d.key,kg:d.kg,onion:d.onion,cut:d.cut}));return ti}
+function ticketItems(items,fish){const ti=fishQtyMap(fish);const tabaka=r2((items||{}).tabaka||0);if(tabaka>0)ti.tabaka=tabaka;if(fish&&fish.length)ti._fish=fish.map(d=>{const o={key:d.key,kg:d.kg,onion:d.onion,cut:d.cut};if(d.taken)o.taken=true;return o});return ti}
 const hasTicketContent=ti=>Object.keys(ti).some(k=>k!=='_fish'||(ti._fish&&ti._fish.length));
+/* Bir xil ko'rinishdagi bir nechta baliqni to'g'ri sanash uchun multiset.
+   Eski kod har xil baliqlarni bitta kalit bilan solishtirardi va bir xil
+   og'irlikdagi 3 baliqdan faqat 1 tasini yuborardi. */
+function fishKey(d){return (d.key||'')+'|'+r2(+d.kg||0)+'|'+(d.onion==='sovusli'?'sovusli':'sovussiz')+'|'+(d.cut==='kusok'?'kusok':'butun')}
+function fishCounts(list){const m={};(list||[]).forEach(d=>{const k=fishKey(d);m[k]=(m[k]||0)+1});return m}
+function fishRest(list,cooked){const left={...(cooked||{})};const out=[];(list||[]).forEach(d=>{const k=fishKey(d);if((left[k]||0)>0)left[k]-=1;else out.push(d)});return out}
 const _p=location.pathname.replace(/\//g,'');
 const LOCK=['admin','waiter','cook'].includes(_p)?_p:(_p===''?'admin':null);
 const route=()=>LOCK||(['admin','waiter','cook'].includes(location.hash.slice(1))?location.hash.slice(1):'waiter');
@@ -106,23 +112,36 @@ function orderEditor(){
   return h;
 }
 function fishPicker(){
-  if(pendFish)return `<div class="card" style="margin-top:8px;border-color:var(--warn)"><b>🐟 ${ITEMS.find(x=>x[0]===pendFish.key)[1]} — ${kg(pendFish.kg)} kg</b><div style="margin:8px 0;color:var(--mut);font-size:13px">Qanday tayyorlaymiz?</div><div class="grid"><button class="btn ok" onclick="confirmFish('sovusli','butun')">🧅 Sovusli · Butun</button><button class="btn" onclick="confirmFish('sovusli','kusok')">🧅 Sovusli · Kusok</button><button class="btn" onclick="confirmFish('sovussiz','butun')">Sovussiz · Butun</button><button class="btn" onclick="confirmFish('sovussiz','kusok')">Sovussiz · Kusok</button></div></div>`;
-  const list=S.fishList||[];
+  if(pendFish)return `<div class="card" style="margin-top:8px;border-color:var(--warn)"><b>🐟 ${ITEMS.find(x=>x[0]===pendFish.key)[1]} — ${kg(pendFish.kg)} kg</b><div style="margin:8px 0;color:var(--mut);font-size:13px">Qanday tayyorlaymiz?</div><div class="grid"><button class="btn ok" onclick="confirmFish('sovusli','butun')">🧅 Sovusli · Butun</button><button class="btn" onclick="confirmFish('sovusli','kusok')">🧅 Sovusli · Kusok</button><button class="btn" onclick="confirmFish('sovussiz','butun')">Sovussiz · Butun</button><button class="btn" onclick="confirmFish('sovussiz','kusok')">Sovussiz · Kusok</button></div><div style="margin-top:10px"><button class="btn ghost" style="width:100%" onclick="cancelPickFish()">← Bekor qilish</button></div></div>`;
+  const picked=new Set(draftFish.map(d=>d.id).filter(v=>v!=null));
+  const list=(S.fishList||[]).filter(e=>!picked.has(e.id));
   let h=`<div style="margin-top:8px">`;
   FISH.forEach(k=>{
     const entries=list.filter(e=>e.key===k);
     if(!entries.length)return;
     h+=`<div style="font-weight:700;margin:8px 0 4px;color:var(--mut)">${ITEMS.find(x=>x[0]===k)[1]}</div><div class="grid">${entries.map(e=>`<button class="btn" onclick="pickFish(${e.id})">${kg(e.kg)} kg<br><small>${f(S.prices[e.key]||0)} soʻm/kg</small></button>`).join('')}</div>`;
   });
-  if(!list.length)h+='<div style="color:var(--mut);font-size:12px;margin-top:8px">Hali baliq kiritilmagan</div>';
+  if(!list.length)h+=`<div style="color:var(--mut);font-size:12px;margin-top:8px">${(S.fishList||[]).length?'Tanlash uchun baliq qolmadi':'Hali baliq kiritilmagan'}</div>`;
   return h+'</div>';
 }
-function pickFish(id){const e=(S.fishList||[]).find(x=>x.id===id);if(e){pendFish={key:e.key,kg:e.kg};render()}}
-function confirmFish(onion,cut){
-  if(!pendFish)return;
-  const {key,kg:w}=pendFish;
-  draftFish.push({key,kg:w,onion,cut});
-  pendFish=null;pick=false;render();
+function pickFish(id){const e=(S.fishList||[]).find(x=>x.id===id);if(!e)return;if(draftFish.some(d=>d.id===e.id))return;pendFish={id:e.id,key:e.key,kg:e.kg};render()}
+function cancelPickFish(){pendFish=null;render()}
+async function confirmFish(onion,cut){
+  if(!pendFish||mutating)return;
+  const {id,key,kg:w}=pendFish;
+  if(id!=null&&draftFish.some(d=>d.id===id)){pendFish=null;render();return}
+  mutating=true;
+  try{
+    // Baliqni serverdagi qoldiq ro'yxatidan darhol olib tashlaymiz,
+    // shunda boshqa ofitsant/oshpaz ekranida ham yo'qoladi.
+    if(id!=null){
+      await api('/settings/fish/?id='+encodeURIComponent(id),{method:'DELETE'});
+      S.fishList=(S.fishList||[]).filter(e=>e.id!==id);
+    }
+    draftFish.push({id,key,kg:w,onion,cut,taken:!!(id!=null)});
+    pendFish=null;pick=false;
+  }catch(e){showError(e);try{await sync()}catch(_){}}
+  finally{mutating=false;render()}
 }
 function editFish(i){
   const d=curFish[i];if(!d)return;
@@ -135,7 +154,18 @@ function saveFishEdit(i){
   fishDirty=true;document.getElementById('modal').innerHTML='';render();
 }
 function delFish(i){if(!confirm('Bu baliqni buyurtmadan oʻchirasizmi?'))return;curFish.splice(i,1);fishDirty=true;render()}
-function delDraftFish(i){draftFish.splice(i,1);render()}
+async function delDraftFish(i){
+  const d=draftFish[i]; if(!d||mutating) return;
+  mutating=true;
+  try{
+    if(d.taken && d.id!=null){
+      const data=await api('/settings/fish/',{method:'POST',body:JSON.stringify({key:d.key,kg:d.kg})});
+      if(data&&data.app_state&&data.app_state.fishList) S.fishList=data.app_state.fishList;
+    }
+    draftFish.splice(i,1);
+  }catch(e){showError(e)}
+  finally{mutating=false;render()}
+}
 function delItem(k){
   const t=S.tables[cur]||{items:{}};
   const qty=t.items[k]||0;
@@ -148,7 +178,8 @@ function openT(i){cur=i;draft={};pick=false;fishCat='sazan';pendFish=null;draftF
 function chg(k,d){draft[k]=Math.max(0,Math.round(((draft[k]||0)+d)*100)/100);render()}
 function setD(k,v){draft[k]=Math.max(0,parseFloat(v)||0);render()}
 async function send(){
-  if((!Object.values(draft).some(v=>v!==0)&&!draftFish.length&&!fishDirty)||mutating)return;
+  const hasDraft=Object.values(draft).some(v=>v!==0);
+  if((!hasDraft&&!draftFish.length&&!fishDirty)||mutating)return;
   const tb=String(cur);
   mutating=true;
   try{
@@ -163,29 +194,53 @@ async function send(){
       if(S.tables[tb])await api(`/table-states/${encodeURIComponent(tb)}/`,{method:'PATCH',body:JSON.stringify(body)});
       else await api('/table-states/',{method:'POST',body:JSON.stringify({table_key:tb,...body})});
     }
-    const fishChanged=draftFish.length>0||fishDirty;
+    const newFish=draftFish.slice();
+    const sentIds=new Set(newFish.map(d=>d.id).filter(v=>v!=null));
     const tabakaChanged=!!r2(draft.tabaka||0);
-    if(fishChanged||tabakaChanged){
+    if(newFish.length||fishDirty||tabakaChanged){
       const fresh=await api('/state/');
-      const tickets=((fresh&&fresh.state&&fresh.state.tickets)||[]).filter(x=>x.table===tb);
-      const cooked={};
-      tickets.filter(y=>y.done).forEach(y=>{((y.items&&y.items._fish)||[]).forEach(d=>{cooked[d.key+'|'+r2(+d.kg||0)+'|'+d.onion+'|'+d.cut]=1})});
-      const uncooked=fishAll.filter(d=>!cooked[d.key+'|'+r2(d.kg||0)+'|'+d.onion+'|'+d.cut]);
-      const ti=ticketItems(items,uncooked);
-      if(fishChanged){
-        for(const x of tickets.filter(y=>!y.done))await api(`/tickets/${x.id}/`,{method:'DELETE'});
-        if(hasTicketContent(ti))await api('/tickets/',{method:'POST',body:JSON.stringify({table:tb,items:ti})});
-      }else{
-        const pending=tickets.filter(y=>!y.done).sort((a,b)=>b.id-a.id);
-        if(pending.length){
-          const patched={...(pending[0].items||{})};
-          if(ti.tabaka>0)patched.tabaka=ti.tabaka;else delete patched.tabaka;
-          await api(`/tickets/${pending[0].id}/`,{method:'PATCH',body:JSON.stringify({items:patched})});
-        }else if(hasTicketContent(ti)){
-          await api('/tickets/',{method:'POST',body:JSON.stringify({table:tb,items:ti})});
+      let tickets=((fresh&&fresh.state&&fresh.state.tickets)||[]).filter(x=>x.table===tb);
+      let created=null;
+      if(fishDirty){
+        // Mavjud baliq tahrirlandi/o'chirildi: ochiq ticketlarni qayta yig'amiz.
+        const cooked=fishCounts(tickets.filter(y=>y.done).flatMap(y=>((y.items&&y.items._fish)||[])));
+        const uncooked=fishRest(fishAll,cooked);
+        for(const x of tickets.filter(y=>!y.done)){
+          try{await api(`/tickets/${x.id}/`,{method:'DELETE'})}
+          catch(e){if(!/404|Not found/i.test(String(e&&e.message||'')))throw e}
+        }
+        const ti=ticketItems(items,uncooked);
+        if(hasTicketContent(ti))created=await api('/tickets/',{method:'POST',body:JSON.stringify({table:tb,items:ti})});
+      }else if(newFish.length){
+        // Faqat YANGI baliqlar yuboriladi. Eski ticket o'chirilmaydi, shuning
+        // uchun bir xil og'irlikdagi 3 baliqdan hech biri yo'qolmaydi.
+        const ti=ticketItems(items,newFish);
+        delete ti.tabaka;
+        if(hasTicketContent(ti))created=await api('/tickets/',{method:'POST',body:JSON.stringify({table:tb,items:ti})});
+      }
+      if(tabakaChanged&&!fishDirty){
+        tickets=created?[...tickets,created.ticket]:tickets;
+        const open=tickets.filter(y=>!y.done).sort((a,b)=>b.id-a.id);
+        const target=created?created.ticket:(open[0]||null);
+        for(const x of open){
+          if(!target||x.id===target.id)continue;
+          if(x.items&&('tabaka' in x.items)){
+            const patched={...x.items};delete patched.tabaka;
+            try{await api(`/tickets/${x.id}/`,{method:'PATCH',body:JSON.stringify({items:patched})})}catch(e){}
+          }
+        }
+        const totalTabaka=r2(items.tabaka||0);
+        if(target){
+          const patched={...(target.items||{})};
+          if(totalTabaka>0)patched.tabaka=totalTabaka;else delete patched.tabaka;
+          try{await api(`/tickets/${target.id}/`,{method:'PATCH',body:JSON.stringify({items:patched})})}catch(e){}
+        }else if(totalTabaka>0){
+          await api('/tickets/',{method:'POST',body:JSON.stringify({table:tb,items:{tabaka:totalTabaka}})});
         }
       }
     }
+    // Tanlangan baliqlar darhol ro'yxatdan yashirilsin (sync kelguncha qaytib chiqmasin).
+    if(sentIds.size) S.fishList=(S.fishList||[]).filter(e=>!sentIds.has(e.id));
     draft={};draftFish=[];fishDirty=false;curFish=fishFromItems(items);
     await sync();
     return true;
@@ -195,6 +250,7 @@ async function closeT(){
   if(mutating)return;
   const tb=String(cur);
   const t=S.tables[tb]||{items:{}};
+  const sentIds=new Set((draftFish||[]).map(d=>d.id).filter(v=>v!=null));
   const items=buildItems(t.items,draft,curFish.concat(draftFish));
   if(!money(items))return;
   const sub=r2(money(items)),pct=pctFor(tb),feeAmt=fee(sub,tb),delivFee=isS(tb)&&t.delivery?DELIV_FEE:0;
@@ -205,6 +261,8 @@ async function closeT(){
   mutating=true;
   try{
     const data=await api('/sales/',{method:'POST',body:JSON.stringify(sale)});
+    // Yopishda tanlangan baliqlar darhol ro'yxatdan yashirilsin.
+    if(sentIds.size) S.fishList=(S.fishList||[]).filter(e=>!sentIds.has(e.id));
     cur=null;draft={};draftFish=[];curFish=[];fishDirty=false;
     await sync();
     if(data&&data.table)receipt(data);
@@ -475,8 +533,16 @@ async function toggleDelivery(){
     else await api('/table-states/',{method:'POST',body:JSON.stringify({table_key:k,items:{},saboy:true,delivery})});
   });
 }
-function back(){
-  const k=cur;cur=null;draft={};pick=false;fishCat='sazan';pendFish=null;draftFish=[];curFish=[];fishDirty=false;render();
+async function back(){
+  const k=cur;const taken=(draftFish||[]).filter(d=>d.taken&&d.id!=null);
+  cur=null;draft={};pick=false;fishCat='sazan';pendFish=null;draftFish=[];curFish=[];fishDirty=false;render();
+  // Tanlangan-yu yuborilmagan baliqlarni qoldiq ro'yxatiga qaytaramiz.
+  if(taken.length){
+    for(const d of taken){
+      try{await api('/settings/fish/',{method:'POST',body:JSON.stringify({key:d.key,kg:d.kg})});}catch(e){}
+    }
+    try{await sync();}catch(e){}
+  }
   if(isS(k)&&S.tables[k]&&!money(S.tables[k].items)){
     runMutation(()=>api(`/table-states/${encodeURIComponent(k)}/`,{method:'DELETE'}));
   }
@@ -515,15 +581,16 @@ function admin(){
   const inpC=k=>`<div><label>${nm(k)} — xarid narxi (soʻm)</label><input type="number" min="0" value="${(S.costs||{})[k]||0}" onchange="setCost('${k}',this.value)"></div>`;
   let b='';
   if(atab==='inventory'){
-    const allQty=k=>S.sales.reduce((a,x)=>a+(x.items[k]||0),0);
+    const day=sdate||todayKey();
+    const daySales=S.sales.filter(x=>dkey(x.time)===day);
+    const allQty=k=>daySales.reduce((a,x)=>a+(x.items[k]||0),0);
     const fishStock=(S.fishList||[]).reduce((a,e)=>a+(e.kg||0),0);
     const fishByType={};
     const fishCountByType={};
     (S.fishList||[]).forEach(e=>{fishByType[e.key]=(fishByType[e.key]||0)+(e.kg||0);fishCountByType[e.key]=(fishCountByType[e.key]||0)+1});
     const tabakaStock=(S.stock||{}).tabaka||0;
-    const tabakaSold=allQty('tabaka');
     b=`<div class="card" style="margin-bottom:15px;display:flex;justify-content:space-between;align-items:center;gap:10px">
-      <div><b>📦 Inventar hisoboti</b><br><small style="color:var(--mut)">Barcha mahsulotlar holati</small></div>
+      <div><b>📦 Inventar hisoboti</b><br><small style="color:var(--mut)">${day} — faqat shu kun (har kun alohida)</small></div>
       <button class="btn" onclick="printInventory()">🖨 Chop etish</button>
     </div>
     <h2 style="margin-top:0">🐟 Baliq inventari</h2>
@@ -559,7 +626,10 @@ function admin(){
   }else{
     b=`<h2 style="margin-top:0">🐟 Baliq narxlari (1 kg)</h2><div class="pr">${FISH.map(inp).join('')}</div><h2>🥤 Non va ichimliklar (1 dona)</h2><div class="pr">${OTH.map(inp).join('')}</div><h2>📦 Qoldiq</h2><div class="card"><p style="color:var(--mut);font-size:13px;margin-top:0">Tabaka — nechta dona qoldigʻi bor. Sotilganda avtomatik kamayadi.</p><div class="pr"><div><label>Tabaka qoldigʻi (dona)</label><input type="number" min="0" step="1" value="${(S.stock||{}).tabaka||0}" onchange="setStock('tabaka',this.value)"></div></div></div><h2>Xizmat haqi</h2><div class="pr"><div><label>Foiz (%)</label><input type="number" min="0" max="100" value="${svc()}" onchange="setSvc(this.value)"></div></div><h2>🖨 Chek printersi</h2><div class="pr"><div><label>Chek qogʻozi eni</label><select onchange="setReceiptWidth(this.value)"><option value="58" ${receiptWidth()===58?'selected':''}>58 mm</option><option value="80" ${receiptWidth()===80?'selected':''}>80 mm</option></select></div></div><p style="color:var(--mut);font-size:13px;margin-top:6px">Chop etish tugmasi termoprinterga toʻgʻri keladigan en bilan chek chiqaradi. Printer kompyuterda standart printer qilib oʻrnatilgan boʻlishi kerak.</p><h2>Xavfli boʻlim</h2><button class="btn bad" onclick="resetAll()">Barcha sotuvlarni tozalash</button><div style="height:10px"></div><button class="btn bad" onclick="clearSales()">Faqat barcha cheklarni o‘chirish</button>`;
   }
-  return `<div class="adm"><aside class="side">${tabs.map(([k,t])=>`<button class="${atab===k?'on':''}" onclick="setTab('${k}')">${t}</button>`).join('')}</aside><section>${atab==='set'?'':`<div class="per">${pers.map(([k,t])=>`<button class="${aper===k?'on':''}" onclick="setPer('${k}')">${t}</button>`).join('')}<input type="date" value="${sdate}" onchange="setDate(this.value)" style="margin-left:auto;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--tx)"></div>`}${b}</section></div>`;
+  const perBar=atab==='inventory'
+    ? `<div class="per"><b style="align-self:center">Sana:</b><input type="date" value="${sdate||todayKey()}" onchange="setDate(this.value)" style="padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--tx)"><button class="btn ghost" style="width:auto;padding:6px 10px" onclick="setDate(todayKey())">Bugun</button><small style="color:var(--mut);align-self:center">Har kun alohida</small></div>`
+    : `<div class="per">${pers.map(([k,t])=>`<button class="${aper===k?'on':''}" onclick="setPer('${k}')">${t}</button>`).join('')}<input type="date" value="${sdate}" onchange="setDate(this.value)" style="margin-left:auto;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--tx)"></div>`;
+  return `<div class="adm"><aside class="side">${tabs.map(([k,t])=>`<button class="${atab===k?'on':''}" onclick="setTab('${k}')">${t}</button>`).join('')}</aside><section>${atab==='set'?'':perBar}${b}</section></div>`;
 }
 let fwKey='sazan',fwKg='';
 function addFishWeight(){
@@ -590,13 +660,15 @@ function closeDay(){
   return runMutation(async()=>{await api('/settings/close-day/',{method:'POST'});sdate=todayKey()});
 }
 function printInventory(){
-  const allQty=k=>S.sales.reduce((a,x)=>a+(x.items[k]||0),0);
+  const day=sdate||todayKey();
+  const daySales=S.sales.filter(x=>dkey(x.time)===day);
+  const allQty=k=>daySales.reduce((a,x)=>a+(x.items[k]||0),0);
   const fishStock=(S.fishList||[]).reduce((a,e)=>a+(e.kg||0),0);
   const fishByType={};
   const fishCountByType={};
   (S.fishList||[]).forEach(e=>{fishByType[e.key]=(fishByType[e.key]||0)+(e.kg||0);fishCountByType[e.key]=(fishCountByType[e.key]||0)+1});
   const tabakaStock=(S.stock||{}).tabaka||0;
-  const dateStr=new Date().toLocaleString('uz');
+  const dateStr=day;
   const fishRows=FISH.map(k=>{const sold=allQty(k);const remaining=fishByType[k]||0;const remainingCount=fishCountByType[k]||0;const total=sold+remaining;return `<tr><td><b>${nm(k)}</b></td><td class="num">${kg(sold)}</td><td class="num">${kg(remaining)} (${remainingCount} dona)</td><td class="num">${kg(total)}</td></tr>`}).join('');
   const otherRows=OTH.map(k=>{const sold=allQty(k);const remaining=k==='tabaka'?tabakaStock:'—';const total=k==='tabaka'?sold+tabakaStock:sold;return `<tr><td><b>${nm(k)}</b></td><td class="num">${sold}</td><td class="num">${remaining}</td><td class="num">${total}</td></tr>`}).join('');
   const soldFish=FISH.reduce((a,k)=>a+allQty(k),0);
@@ -771,24 +843,69 @@ async function runMutation(fn){
   finally{mutating=false}
 }
 function boot(){
-  const n=x=>x.tickets.filter(t=>t.done).length;
-  // Boshlang'ich yuklash
-  (async()=>{
-    try{await sync()}catch(e){status(false)}
-  })();
-  // Har 2 sekundda holatni yangilab turamiz
-  setInterval(async()=>{
-    if(mutating)return;   // saqlash ketayotganda ustidan yozmaslik uchun
+  const countDone=x=>x.tickets.filter(t=>t.done).length;
+  let pulling=false;
+  window.__pullState=async function(){
+    if(mutating||pulling)return;
+    pulling=true;
     try{
       const d=await api('/state/');
-      status(true);
       if(mutating||d.rev===rev||d.rev<rev)return;
       const o=S;
       apply(d);
-      if(n(S)>n(o)&&route()!=='cook')beep();
+      if(countDone(S)>countDone(o)&&route()!=='cook')beep();
       const ae=document.activeElement;
       if(!(ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)))render();
     }catch(e){status(false)}
-  },2000);
+    finally{pulling=false}
+  };
+  window.__checkRev=async function(){
+    if(mutating||pulling)return;
+    try{
+      const d=await api('/rev/');
+      status(true);
+      if(d&&d.rev!=null&&d.rev!==rev)await window.__pullState();
+    }catch(e){status(false)}
+  };
+  // Boshlang'ich yuklash
+  (async()=>{
+    try{await sync()}catch(e){status(false)}
+    connectRealtime();
+  })();
+  // Yengil zaxira tekshiruv: faqat rev raqami so'raladi (to'liq holat emas).
+  setInterval(()=>window.__checkRev(),1500);
+}
+
+/* ---------- REAL-TIME (Go server) ---------- */
+let rtSource=null,rtFails=0;
+function realtimeBase(){
+  try{if(window.REALTIME_URL)return String(window.REALTIME_URL).replace(/\/+$/,'')}catch(e){}
+  const meta=document.querySelector('meta[name="realtime-url"]');
+  if(meta&&meta.content)return String(meta.content).replace(/\/+$/,'');
+  // HTTPS sahifada bir xil domendagi `/rt/` nginx orqali Go serverga ulanadi
+  // (aralash kontent bloklanmaydi). Lokal HTTP'da esa to'g'ridan-to'g'ri 8787.
+  if(location.protocol==='https:')return location.origin+'/rt';
+  return location.protocol+'//'+location.hostname+':8787';
+}
+function connectRealtime(){
+  if(typeof EventSource==='undefined'||rtSource)return;
+  const url=realtimeBase()+'/events?role='+encodeURIComponent(route());
+  try{rtSource=new EventSource(url)}catch(e){rtSource=null;return}
+  rtSource.addEventListener('hello',()=>{rtFails=0;window.__checkRev()});
+  rtSource.addEventListener('rev',ev=>{
+    rtFails=0;
+    try{const d=JSON.parse(ev.data);if(d&&d.rev!=null&&d.rev!==rev)window.__pullState()}
+    catch(e){}
+  });
+  rtSource.onerror=()=>{
+    rtFails++;
+    // Go server o'chirilgan bo'lsa, tez-tez urinishni to'xtatamiz: rev-polling
+    // baribir 1.5 sekundda yangilab turadi.
+    if(rtFails>=4&&rtSource){
+      try{rtSource.close()}catch(e){}
+      rtSource=null;
+      setTimeout(connectRealtime,30000);
+    }
+  };
 }
 render();boot();
