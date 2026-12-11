@@ -31,22 +31,36 @@ PORT = int(os.environ.get("PRINT_AGENT_PORT", "17777"))
 
 # Telefon va boshqa qurilmalar chekni serverga yuboradi — bu xizmat ularni
 # navbatdan olib, shu kompyuterdagi USB printerga chop etadi.
-SERVER = "https://fayz-baliqhona.uz/api/v1"
-TOKEN = "a6c893220581e4619fcf874cee0e0a724655ca402113181f"
-POLL_INTERVAL = 2
+# PRINT_SERVER: server manzili (masalan https://islomjonkarimov.pythonanywhere.com/api/v1)
+SERVER = os.environ.get(
+    "PRINT_SERVER",
+    "https://fayz-baliqhona.uz/api/v1",
+).rstrip("/")
+# PRINT_AGENT_TOKEN: serverdagi token bilan bir xil bo'lishi kerak
+TOKEN = os.environ.get(
+    "PRINT_AGENT_TOKEN",
+    os.environ.get("PRINT_TOKEN", "a6c893220581e4619fcf874cee0e0a724655ca402113181f"),
+)
+POLL_INTERVAL = int(os.environ.get("PRINT_POLL_INTERVAL", "2"))
 _printed_jobs = set()
 
-ALLOWED_ORIGINS = {
+_DEFAULT_ORIGINS = {
     "https://fayz-baliqhona.uz",
     "https://www.fayz-baliqhona.uz",
     "http://fayz-baliqhona.uz",
     "http://www.fayz-baliqhona.uz",
+    "https://islomjonkarimov.pythonanywhere.com",
+    "http://islomjonkarimov.pythonanywhere.com",
     "http://localhost:8000",
     "http://127.0.0.1:8000",
     "http://localhost:8443",
     "https://localhost:8443",
     "http://127.0.0.1:8443",
     "https://127.0.0.1:8443",
+}
+_extra_origins = os.environ.get("PRINT_ALLOWED_ORIGINS", "")
+ALLOWED_ORIGINS = _DEFAULT_ORIGINS | {
+    o.strip() for o in _extra_origins.split(",") if o.strip()
 }
 
 
@@ -157,6 +171,7 @@ def main():
     threading.Thread(target=poll_loop, daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Fayz print agent: http://{HOST}:{PORT}", flush=True)
+    print(f"Server navbati: {SERVER}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
